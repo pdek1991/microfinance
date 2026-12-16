@@ -1,0 +1,53 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Environment variables (keep .env.example in git)
+.env*
+!.env.example
+
+# Next.js / Build outputs
+.next/
+out/
+dist/
+build/
+next-env.d.ts
+
+# Testing & Coverage
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+
+# Logs & Temporary files
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+tmp/
+temp/
+
+# Local database dumps & backups
+*.dump
+*.bak
+*.sql.gz
+backups/
+pg_backups/
+
+# Generated local reports
+generated-reports/
+reports-output/
+*.pdf
+!docs/*.pdf
+
+# IDE & OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
