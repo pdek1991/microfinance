@@ -13,7 +13,7 @@ out/
 dist/
 build/
 next-env.d.ts
-supabase/
+/supabase/
 
 # Testing & Coverage
 coverage/
