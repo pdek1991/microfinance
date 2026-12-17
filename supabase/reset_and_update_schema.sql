@@ -407,7 +407,7 @@ AS $$
   )
     AND p.is_active = true
     AND p.password_hash IS NOT NULL
-    AND p.password_hash = extensions.crypt(p_password, p.password_hash)
+    AND p.password_hash = crypt(p_password, p.password_hash)
   LIMIT 1;
 $$;
 
@@ -1688,16 +1688,16 @@ CREATE TRIGGER trg_immutable_loan_closures BEFORE UPDATE OR DELETE ON public.loa
 CREATE TRIGGER trg_immutable_loan_renewals BEFORE UPDATE OR DELETE ON public.loan_renewals FOR EACH ROW EXECUTE FUNCTION public.forbid_update_or_delete();
 
 -- ----------------------------------------------------------------------------
--- STEP 7: SEED ADMIN USERS (pdek / admin  &  dmkadam / dmkadam)
+-- STEP 7: SEED ADMIN USERS (pdek / pdek  &  dmkadam / dmkadam)
 -- ----------------------------------------------------------------------------
 DO $$
 DECLARE
   v_pdek_id UUID := gen_random_uuid();
   v_dmkadam_id UUID := gen_random_uuid();
-  v_pdek_hash TEXT := extensions.crypt('admin', extensions.gen_salt('bf'));
-  v_dmkadam_hash TEXT := extensions.crypt('dmkadam', extensions.gen_salt('bf'));
+  v_pdek_hash TEXT := crypt('pdek', gen_salt('bf'));
+  v_dmkadam_hash TEXT := crypt('dmkadam', gen_salt('bf'));
 BEGIN
-  -- 1. pdek (password: admin)
+  -- 1. pdek (password: pdek)
   INSERT INTO auth.users (
     instance_id, id, aud, role, email, encrypted_password,
     email_confirmed_at, raw_app_meta_data, raw_user_meta_data,

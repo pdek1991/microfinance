@@ -14,59 +14,75 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
     const { identifier, password } = loginSchema.parse(body);
+    const trimmed = identifier.trim();
 
     const admin = createAdminClient();
 
-    // 1. Resolve profile by username or email
-    const { data: matchedProfile } = await admin
+    // 1. Resolve profile safely by username or email
+    const { data: byUsername } = await admin
       .from("profiles")
       .select("*")
-      .or(`username.ilike.${identifier},email.ilike.${identifier}`)
+      .ilike("username", trimmed)
       .maybeSingle();
+
+    const matchedProfile =
+      byUsername ??
+      (
+        await admin
+          .from("profiles")
+          .select("*")
+          .ilike("email", trimmed)
+          .maybeSingle()
+      ).data;
 
     const targetEmail =
       matchedProfile?.email ||
-      (identifier.includes("@") ? identifier : `${identifier.toLowerCase()}@microfinance.local`);
+      (trimmed.includes("@") ? trimmed : `${trimmed.toLowerCase()}@microfinance.local`);
 
     let authenticatedProfile: Profile | null = null;
 
-    // 2. Try Supabase Auth password sign-in
-    try {
-      const supabase = await createClient();
-      const { data: authData, error: authErr } = await supabase.auth.signInWithPassword({
-        email: targetEmail,
-        password,
-      });
-      if (!authErr && authData.user) {
-        const { data: prof } = await admin
-          .from("profiles")
-          .select("*")
-          .eq("id", authData.user.id)
-          .maybeSingle();
-        if (prof && prof.is_active) {
-          authenticatedProfile = prof as Profile;
-        }
-      }
-    } catch {
-      // Fall back to pgcrypto RPC verification below
+    // 2. Primary bcrypt verification via verify_user_password RPC
+    const { data: verifiedRows, error: rpcError } = await admin.rpc("verify_user_password", {
+      p_identifier: trimmed,
+      p_password: password,
+    });
+
+    if (rpcError) {
+      console.error("[auth/login] verify_user_password RPC error:", rpcError.message);
     }
 
-    // 3. Fallback / primary bcrypt verification via verify_user_password RPC
+    const row = Array.isArray(verifiedRows) ? verifiedRows[0] : verifiedRows;
+    if (row && row.id) {
+      const { data: prof } = await admin
+        .from("profiles")
+        .select("*")
+        .eq("id", row.id)
+        .maybeSingle();
+      if (prof && prof.is_active) {
+        authenticatedProfile = prof as Profile;
+      }
+    }
+
+    // 3. Also try Supabase Auth password sign-in (works for standard Supabase Auth users too)
     if (!authenticatedProfile) {
-      const { data: verifiedRows } = await admin.rpc("verify_user_password", {
-        p_identifier: identifier,
-        p_password: password,
-      });
-      const row = Array.isArray(verifiedRows) ? verifiedRows[0] : verifiedRows;
-      if (row && row.id) {
-        const { data: prof } = await admin
-          .from("profiles")
-          .select("*")
-          .eq("id", row.id)
-          .maybeSingle();
-        if (prof && prof.is_active) {
-          authenticatedProfile = prof as Profile;
+      try {
+        const supabase = await createClient();
+        const { data: authData, error: authErr } = await supabase.auth.signInWithPassword({
+          email: targetEmail,
+          password,
+        });
+        if (!authErr && authData.user) {
+          const { data: prof } = await admin
+            .from("profiles")
+            .select("*")
+            .eq("id", authData.user.id)
+            .maybeSingle();
+          if (prof && prof.is_active) {
+            authenticatedProfile = prof as Profile;
+          }
         }
+      } catch {
+        // Ignore and return 401 below
       }
     }
 
