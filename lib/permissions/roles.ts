@@ -75,7 +75,7 @@ export async function requireAuthenticatedActor(): Promise<AuthenticatedActor> {
   }
 
   const admin = createAdminClient();
-  let { data: profile, error: profileFetchErr } = await admin
+  const { data: existingProfile, error: profileFetchErr } = await admin
     .from("profiles")
     .select("*")
     .eq("id", resolvedUserId)
@@ -89,6 +89,8 @@ export async function requireAuthenticatedActor(): Promise<AuthenticatedActor> {
       500
     );
   }
+
+  let profile = existingProfile;
 
   if (!profile) {
     const userEmail = resolvedEmail.toLowerCase();
