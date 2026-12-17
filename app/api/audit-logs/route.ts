@@ -13,7 +13,7 @@ export async function GET(request: NextRequest) {
     const admin = createAdminClient();
     let query = admin
       .from("audit_logs")
-      .select("*, profiles(full_name, email)")
+      .select("*, profiles(full_name, email, username)")
       .order("created_at", { ascending: false })
       .limit(limit);
 

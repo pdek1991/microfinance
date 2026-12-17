@@ -32,7 +32,11 @@ export function apiErrorResponse(err: unknown) {
   const bilingual = getBilingualError(code);
 
   const status =
-    code === "DUPLICATE_PAYMENT" || code === "ACTIVE_LOAN_EXISTS"
+    code === "DUPLICATE_PAYMENT" ||
+    code === "ACTIVE_LOAN_EXISTS" ||
+    code === "DUPLICATE_CUSTOMER_NAME" ||
+    code === "DUPLICATE_PLAN_NAME" ||
+    code === "DUPLICATE_PLAN_CODE"
       ? 409
       : code === "UNAUTHORIZED" || code === "FORBIDDEN"
       ? 403

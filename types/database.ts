@@ -1,4 +1,4 @@
-export type UserRole = "ADMIN" | "STAFF" | "GUEST";
+export type UserRole = "ADMIN" | "VIEWER" | "GUEST";
 
 export type CustomerStatus = "ACTIVE" | "ARCHIVED";
 
@@ -14,7 +14,12 @@ export type ScheduleStatus =
 
 export type PaymentMode = "CASH" | "UPI" | "BANK_TRANSFER" | "OTHER";
 
-export type PaymentChannel = "WEB" | "TELEGRAM" | "CLOSURE" | "HISTORICAL_CORRECTION";
+export type PaymentChannel =
+  | "WEB"
+  | "AUTO_DAILY"
+  | "CLOSURE"
+  | "HISTORICAL_OPENING"
+  | "HISTORICAL_CORRECTION";
 
 export type PaymentStatus = "COMMITTED" | "REVERSED";
 
@@ -26,49 +31,27 @@ export type AdjustmentType =
   | "CORRECTION_CREDIT"
   | "CORRECTION_DEBIT";
 
-export type BatchStatus =
-  | "RECEIVED"
-  | "PARSING"
-  | "VALIDATING"
-  | "PREVIEW_READY"
-  | "AWAITING_CONFIRMATION"
-  | "PROCESSING"
-  | "PARTIALLY_PROCESSED"
-  | "COMPLETED"
-  | "REJECTED"
-  | "CANCELLED";
-
-export type BatchEntryStatus =
-  | "VALID"
-  | "NEEDS_REVIEW"
-  | "DUPLICATE"
-  | "INVALID"
-  | "PROCESSED"
-  | "FAILED"
-  | "CANCELLED";
-
-export type TelegramRole = "TELEGRAM_ADMIN" | "TELEGRAM_COLLECTOR" | "TELEGRAM_VIEWER";
-
 export type FinancialErrorCode =
   | "CUSTOMER_NOT_FOUND"
+  | "DUPLICATE_CUSTOMER_NAME"
   | "AMBIGUOUS_CUSTOMER"
   | "LOAN_NOT_FOUND"
-  | "MULTIPLE_ACTIVE_LOANS"
+  | "ACTIVE_LOAN_EXISTS"
   | "LOAN_ALREADY_CLOSED"
   | "DUPLICATE_PAYMENT"
+  | "DUPLICATE_PLAN_NAME"
+  | "DUPLICATE_PLAN_CODE"
   | "INVALID_DATE"
   | "INVALID_AMOUNT"
   | "PAYMENT_DATE_OUT_OF_RANGE"
   | "SCHEDULE_NOT_FOUND"
   | "OVERPAYMENT_WARNING"
   | "BALANCE_MISMATCH"
-  | "DATABASE_ERROR"
-  | "UNAUTHORIZED_SENDER"
-  | "INVALID_BATCH"
-  | "INCOMPLETE_BATCH";
+  | "DATABASE_ERROR";
 
 export interface Profile {
   id: string;
+  username: string | null;
   full_name: string;
   email: string;
   phone: string | null;
@@ -96,12 +79,13 @@ export interface Customer {
 
 export interface LoanPlan {
   id: string;
+  plan_uid: string;
   plan_code: string;
   name: string;
   name_mr: string;
+  duration_days: number;
   principal_amount: number;
   daily_installment: number;
-  duration_days: number;
   total_contractual_repayment: number;
   is_active: boolean;
   created_by: string | null;
@@ -114,7 +98,8 @@ export interface Loan {
   id: string;
   loan_code: string;
   customer_id: string;
-  plan_id: string;
+  plan_id: string | null;
+  term_number: number;
   plan_name_snapshot: string;
   principal_amount: number;
   daily_installment: number;
@@ -147,6 +132,7 @@ export interface CollectionSchedule {
   running_contractual_balance: number;
   status: ScheduleStatus;
   is_overridden: boolean;
+  is_auto_filled: boolean;
   notes: string | null;
   marked_missed_by: string | null;
   marked_missed_at: string | null;
@@ -154,6 +140,22 @@ export interface CollectionSchedule {
   updated_at: string;
   loans?: Loan;
   customers?: Customer;
+}
+
+export interface DailyCollectionApproval {
+  id: string;
+  collection_date: string;
+  status: "PENDING" | "APPROVED";
+  total_expected: number;
+  total_collected: number;
+  total_loans_count: number;
+  received_count: number;
+  not_received_count: number;
+  approved_by: string | null;
+  approved_at: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface PaymentTransaction {
@@ -169,11 +171,6 @@ export interface PaymentTransaction {
   is_additional_payment: boolean;
   additional_payment_reason: string | null;
   external_reference: string | null;
-  telegram_group_id: number | null;
-  telegram_user_id: number | null;
-  telegram_message_id: number | null;
-  telegram_update_id: number | null;
-  batch_id: string | null;
   idempotency_key: string;
   status: PaymentStatus;
   entered_by: string | null;
@@ -182,67 +179,39 @@ export interface PaymentTransaction {
   created_at: string;
 }
 
-export interface CollectionBatch {
-  id: string;
-  batch_code: string;
-  source: "TELEGRAM" | "WEB";
-  telegram_group_id: number | null;
-  submitted_by_telegram_user_id: number | null;
-  submitted_by_profile_id: string | null;
-  confirmed_by_profile_id: string | null;
-  batch_business_date: string | null;
-  raw_message_text: string | null;
-  status: BatchStatus;
-  total_lines: number;
-  valid_lines: number;
-  needs_review_lines: number;
-  processed_lines: number;
-  failed_lines: number;
-  reconciliation_summary: Record<string, unknown> | null;
-  finished_at: string | null;
-  confirmed_at: string | null;
-  created_at: string;
-  updated_at: string;
+export interface DashboardNotReceivedItem {
+  schedule_id: string;
+  loan_id: string;
+  loan_code: string;
+  customer_id: string;
+  customer_name: string;
+  customer_code: string;
+  scheduled_date: string;
+  expected_amount: number;
 }
 
-export interface CollectionBatchEntry {
-  id: string;
-  batch_id: string;
-  line_number: number;
-  raw_line: string;
-  parsed_customer_query: string | null;
-  parsed_customer_code: string | null;
-  parsed_loan_code: string | null;
-  parsed_amount: number | null;
-  parsed_date: string | null;
-  resolved_customer_id: string | null;
-  resolved_loan_id: string | null;
-  entry_status: BatchEntryStatus;
-  error_code: FinancialErrorCode | null;
-  error_message_mr: string | null;
-  error_message_en: string | null;
-  corrective_action_mr: string | null;
-  is_additional_approved: boolean;
-  additional_reason: string | null;
-  payment_transaction_id: string | null;
-  created_at: string;
-  updated_at: string;
+export interface DashboardUnapprovedDay {
+  date: string;
+  activeCount: number;
+  expectedTotal: number;
+  collectedTotal: number;
+  status: "PENDING";
 }
 
 export interface DashboardKPIs {
   totalCustomers: number;
-  activeLoans: number;
+  totalLoansCount: number;
+  openLoansCount: number;
+  completedLoans: number;
+  preclosedLoans: number;
   principalDisbursed: number;
+  dailyRecoveryTarget: number;
   contractualRepaymentAmount: number;
   actualCollectionReceived: number;
   remainingContractualRepayment: number;
   todayExpectedCollection: number;
   todayActualCollection: number;
-  missedCount: number;
+  notReceivedTodayCount: number;
+  notReceivedTotalCount: number;
   partialCount: number;
-  pendingTelegramEntries: number;
-  duplicateAlerts: number;
-  processingErrors: number;
-  completedLoans: number;
-  preclosedLoans: number;
 }

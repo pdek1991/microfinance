@@ -1,26 +1,61 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { useLanguage } from "@/lib/i18n/context";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Input, Select } from "@/components/ui/input";
 import { StatusBadge } from "@/components/StatusBadge";
-import { getTodayIST } from "@/lib/calculations/date";
+import { formatDateDDMMYYYY, getTodayIST } from "@/lib/calculations/date";
 import { formatINR } from "@/lib/calculations/money";
-import type { CollectionSchedule, Profile } from "@/types/database";
-import { CalendarPlus, Check, XCircle, AlertTriangle } from "lucide-react";
+import type {
+  CollectionSchedule,
+  DailyCollectionApproval,
+  Loan,
+  Profile,
+} from "@/types/database";
+import {
+  Check,
+  CheckCircle2,
+  XCircle,
+  AlertTriangle,
+  Plus,
+  Clock,
+} from "lucide-react";
 
-export default function DailyCollectionsPage() {
+function DailyCollectionsInner() {
   const { lang, t } = useLanguage();
-  const [date, setDate] = useState(getTodayIST());
+  const searchParams = useSearchParams();
+  const initialDate = searchParams.get("date") || getTodayIST();
+
+  const [date, setDate] = useState(initialDate);
   const [schedules, setSchedules] = useState<CollectionSchedule[]>([]);
+  const [approval, setApproval] = useState<DailyCollectionApproval | null>(null);
+  const [activeLoans, setActiveLoans] = useState<Loan[]>([]);
+  const [unapprovedDates, setUnapprovedDates] = useState<
+    Array<{ date: string; activeCount: number; expectedTotal: number }>
+  >([]);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [amounts, setAmounts] = useState<Record<string, string>>({});
+  const [editedFlags, setEditedFlags] = useState<Record<string, boolean>>({});
+  const [filterMode, setFilterMode] = useState<"ALL" | "PENDING" | "PAID" | "MISSED">("ALL");
   const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err" | "warn"; text: string } | null>(null);
+
+  // Manual entry modal/drawer for any active user
+  const [showManual, setShowManual] = useState(false);
+  const [manualLoanId, setManualLoanId] = useState("");
+  const [manualAmount, setManualAmount] = useState("");
+  const [manualNotes, setManualNotes] = useState("");
+
+  useEffect(() => {
+    const pDate = searchParams.get("date");
+    if (pDate) setDate(pDate);
+  }, [searchParams]);
 
   const loadCollections = useCallback(async () => {
     setLoading(true);
@@ -33,11 +68,30 @@ export default function DailyCollectionsPage() {
         const data = await colRes.json();
         const rows: CollectionSchedule[] = data.schedules ?? [];
         setSchedules(rows);
+        setApproval(data.approval ?? null);
+        setActiveLoans(data.activeLoans ?? []);
+        setUnapprovedDates(data.unapprovedDates ?? []);
+        if (data.activeLoans?.[0] && !manualLoanId) {
+          setManualLoanId(data.activeLoans[0].id);
+          setManualAmount(String(data.activeLoans[0].daily_installment));
+        }
+
+        // Auto-fill daily amounts:
+        // If already recorded (>0), show recorded amount.
+        // If marked MISSED (Not Received), show 0.
+        // If PENDING, auto-fill with loan's expected daily amount!
         const initAmounts: Record<string, string> = {};
         for (const r of rows) {
-          initAmounts[r.id] = String(r.expected_amount);
+          if (Number(r.actual_received_amount) > 0) {
+            initAmounts[r.id] = String(r.actual_received_amount);
+          } else if (r.status === "MISSED") {
+            initAmounts[r.id] = "0";
+          } else {
+            initAmounts[r.id] = String(r.expected_amount);
+          }
         }
         setAmounts(initAmounts);
+        setEditedFlags({});
       }
       if (meRes.ok) {
         const me = await meRes.json();
@@ -46,142 +100,323 @@ export default function DailyCollectionsPage() {
     } finally {
       setLoading(false);
     }
-  }, [date]);
+  }, [date, manualLoanId]);
 
   useEffect(() => {
     loadCollections();
   }, [loadCollections]);
 
-  const handleGenerate = async () => {
-    setFeedback(null);
-    const res = await fetch("/api/collections", { method: "POST", body: "{}" });
-    const data = await res.json();
-    if (!res.ok) {
-      setFeedback({ type: "err", text: lang === "mr" ? data.message_mr : data.message });
-      return;
-    }
-    setFeedback({
-      type: "ok",
-      text:
-        lang === "mr"
-          ? `वेळापत्रक अद्ययावत झाले (${data.generatedRows} नवीन नोंदी).`
-          : `Schedules synchronized (${data.generatedRows} new rows).`,
-    });
-    loadCollections();
+  const handleAmountChange = (schedId: string, val: string) => {
+    setAmounts((prev) => ({ ...prev, [schedId]: val }));
+    setEditedFlags((prev) => ({ ...prev, [schedId]: true }));
   };
 
-  const handlePay = async (sched: CollectionSchedule, isAdditional = false, reason = "") => {
+  const handleSaveSingle = async (sched: CollectionSchedule, forcedAmount?: number) => {
     setFeedback(null);
-    const amount = Number(amounts[sched.id] ?? sched.expected_amount);
-    const res = await fetch("/api/payments", {
+    const amount = forcedAmount !== undefined ? forcedAmount : Number(amounts[sched.id] ?? sched.expected_amount);
+    const isAuto = forcedAmount === undefined && !editedFlags[sched.id] && sched.status === "PENDING";
+
+    const res = await fetch("/api/collections/entry", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         loan_id: sched.loan_id,
-        payment_date: date,
+        collection_date: date,
         amount,
         payment_mode: "CASH",
-        payment_channel: "WEB",
-        is_additional_payment: isAdditional,
-        additional_payment_reason: reason || null,
+        is_auto: isAuto,
       }),
     });
     const data = await res.json();
-    if (res.status === 409 && !isAdditional) {
-      if (profile?.role === "ADMIN") {
-        const confirmExtra = window.prompt(
-          lang === "mr"
-            ? `${data.message_mr}\nअतिरिक्त पेमेंट म्हणून मंजूर करायचे असल्यास कारण लिहा:`
-            : `${data.message}\nEnter reason to approve Additional Same-Day Payment:`
-        );
-        if (confirmExtra && confirmExtra.trim()) {
-          await handlePay(sched, true, confirmExtra.trim());
-          return;
-        }
-      }
-      setFeedback({ type: "warn", text: lang === "mr" ? data.message_mr : data.message });
+    if (!res.ok) {
+      setFeedback({ type: "err", text: lang === "mr" ? data.message_mr || data.message : data.message });
       return;
     }
+    setFeedback({
+      type: "ok",
+      text:
+        amount === 0
+          ? lang === "mr"
+            ? "अप्राप्त (₹0) नोंदवले व डॅशबोर्डवर हायलाइट केले."
+            : "Marked Not Received (₹0) and highlighted on dashboard."
+          : lang === "mr"
+          ? `रक्कम ${formatINR(amount)} जतन केली.`
+          : `Saved ${formatINR(amount)}.`,
+    });
+    loadCollections();
+  };
+
+  const handleApproveDay = async () => {
+    setFeedback(null);
+    setSubmitting(true);
+    try {
+      const activeRows = schedules.filter((s) => s.status !== "CANCELLED");
+      const entries = activeRows.map((s) => {
+        const val = Number(amounts[s.id] ?? 0);
+        return {
+          loan_id: s.loan_id,
+          amount: Number.isFinite(val) && val >= 0 ? val : 0,
+          payment_mode: "CASH" as const,
+          is_auto: !editedFlags[s.id] && s.status === "PENDING" && val > 0,
+        };
+      });
+
+      const res = await fetch("/api/collections/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          collection_date: date,
+          entries,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setFeedback({ type: "err", text: lang === "mr" ? data.message_mr || data.message : data.message });
+        return;
+      }
+      setFeedback({
+        type: "ok",
+        text:
+          lang === "mr"
+            ? `${formatDateDDMMYYYY(date)} ची दैनिक वसुली मंजूर व जतन झाली!`
+            : `Daily collection for ${formatDateDDMMYYYY(date)} approved and saved!`,
+      });
+      loadCollections();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleManualAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualLoanId) return;
+    setFeedback(null);
+    const res = await fetch("/api/collections/entry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        loan_id: manualLoanId,
+        collection_date: date,
+        amount: Number(manualAmount),
+        payment_mode: "CASH",
+        is_auto: false,
+        notes: manualNotes || "Manual collection entry",
+      }),
+    });
+    const data = await res.json();
     if (!res.ok) {
-      setFeedback({ type: "err", text: lang === "mr" ? data.message_mr : data.message });
+      setFeedback({ type: "err", text: lang === "mr" ? data.message_mr || data.message : data.message });
       return;
     }
     setFeedback({
       type: "ok",
       text:
         lang === "mr"
-          ? `पेमेंट जमा: ${formatINR(amount)} (${data.transaction.txn_code})`
-          : `Payment posted: ${formatINR(amount)} (${data.transaction.txn_code})`,
+          ? `मॅन्युअल नोंद जतन झाली (${formatINR(Number(manualAmount))}).`
+          : `Manual entry saved (${formatINR(Number(manualAmount))}).`,
     });
+    setShowManual(false);
+    setManualNotes("");
     loadCollections();
   };
 
-  const handleMarkMissed = async (schedId: string, action: "MARK_MISSED" | "KEEP_PENDING") => {
-    setFeedback(null);
-    const res = await fetch("/api/collections", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ schedule_id: schedId, action }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setFeedback({ type: "err", text: lang === "mr" ? data.message_mr : data.message });
-      return;
-    }
-    loadCollections();
-  };
+  const isAdmin = profile?.role === "ADMIN";
+  const activeSchedules = schedules.filter((s) => s.status !== "CANCELLED");
 
-  const canWrite = profile?.role === "ADMIN" || profile?.role === "STAFF";
-  const totalExpected = schedules
-    .filter((s) => s.status !== "CANCELLED")
-    .reduce((a, s) => a + Number(s.expected_amount), 0);
-  const totalCollected = schedules.reduce((a, s) => a + Number(s.actual_received_amount), 0);
-  const pendingCount = schedules.filter((s) => s.status === "PENDING").length;
+  const totalExpected = activeSchedules.reduce((a, s) => a + Number(s.expected_amount), 0);
+  const totalDraftOrCollected = activeSchedules.reduce(
+    (a, s) => a + (Number(amounts[s.id] ?? s.actual_received_amount) || 0),
+    0
+  );
+  const pendingRows = activeSchedules.filter((s) => s.status === "PENDING");
+  const notReceivedRows = activeSchedules.filter((s) => s.status === "MISSED");
+
+  const filteredSchedules = activeSchedules.filter((s) => {
+    if (filterMode === "ALL") return true;
+    if (filterMode === "PENDING") return s.status === "PENDING";
+    if (filterMode === "PAID") return s.status === "PAID" || s.status === "PARTIALLY_PAID";
+    if (filterMode === "MISSED") return s.status === "MISSED";
+    return true;
+  });
 
   return (
     <AppShell>
-      <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="space-y-4">
+        {/* Header & Date Selector */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">{t.collections.title}</h1>
-            <p className="text-sm text-slate-500">{t.collections.subtitle}</p>
+            <div className="flex items-center gap-2">
+              <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">{t.collections.title}</h1>
+              {approval?.status === "APPROVED" ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {t.collections.approvedBadge}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-800">
+                  <Clock className="h-3.5 w-3.5" />
+                  {t.collections.pendingApprovalBadge}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 sm:text-sm">{t.collections.subtitle}</p>
           </div>
+
           <div className="flex flex-wrap items-center gap-2">
             <Input
               type="date"
               value={date}
               onChange={(e) => setDate(e.target.value)}
-              className="w-40"
+              className="h-10 w-40 text-sm"
             />
-            {canWrite && (
-              <Button variant="secondary" onClick={handleGenerate} className="gap-1.5">
-                <CalendarPlus className="h-4 w-4" />
-                {t.collections.generateTodaySchedules}
+            {isAdmin && (
+              <Button
+                variant="outline"
+                onClick={() => setShowManual(!showManual)}
+                className="h-10 gap-1.5"
+              >
+                <Plus className="h-4 w-4" />
+                {t.collections.addManualEntry}
               </Button>
             )}
           </div>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-3">
+        {/* Unapproved Dates Quick Pills */}
+        {unapprovedDates.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs">
+            <span className="font-bold text-amber-900">
+              {lang === "mr" ? "मंजुरी बाकी तारखा:" : "Unapproved Dates:"}
+            </span>
+            {unapprovedDates.map((u) => (
+              <Button
+                key={u.date}
+                size="sm"
+                variant={u.date === date ? "default" : "outline"}
+                onClick={() => setDate(u.date)}
+                className="h-7 px-2.5 text-xs"
+              >
+                {formatDateDDMMYYYY(u.date)}
+              </Button>
+            ))}
+          </div>
+        )}
+
+        {/* Summary Cards */}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <Card>
-            <CardHeader className="pb-1">
+            <CardHeader className="px-3 pt-3 pb-1">
               <CardTitle className="text-xs text-slate-500">{t.collections.expectedToday}</CardTitle>
             </CardHeader>
-            <CardContent className="text-xl font-bold">{formatINR(totalExpected)}</CardContent>
+            <CardContent className="px-3 pb-3 text-lg font-bold">{formatINR(totalExpected)}</CardContent>
           </Card>
           <Card className="border-l-4 border-l-emerald-500">
-            <CardHeader className="pb-1">
+            <CardHeader className="px-3 pt-3 pb-1">
               <CardTitle className="text-xs text-slate-500">{t.collections.collectedToday}</CardTitle>
             </CardHeader>
-            <CardContent className="text-xl font-bold text-emerald-700">{formatINR(totalCollected)}</CardContent>
+            <CardContent className="px-3 pb-3 text-lg font-bold text-emerald-700">
+              {formatINR(totalDraftOrCollected)}
+            </CardContent>
           </Card>
           <Card className="border-l-4 border-l-amber-500">
-            <CardHeader className="pb-1">
+            <CardHeader className="px-3 pt-3 pb-1">
               <CardTitle className="text-xs text-slate-500">{t.collections.pendingCount}</CardTitle>
             </CardHeader>
-            <CardContent className="text-xl font-bold">{pendingCount}</CardContent>
+            <CardContent className="px-3 pb-3 text-lg font-bold">{pendingRows.length}</CardContent>
+          </Card>
+          <Card className="border-l-4 border-l-rose-500">
+            <CardHeader className="px-3 pt-3 pb-1">
+              <CardTitle className="text-xs text-slate-500">{t.collections.notReceivedCount}</CardTitle>
+            </CardHeader>
+            <CardContent className="px-3 pb-3 text-lg font-bold text-rose-700">
+              {notReceivedRows.length}
+            </CardContent>
           </Card>
         </div>
+
+        {/* Pending Users Summary Strip */}
+        {pendingRows.length > 0 && (
+          <Card className="border-amber-200 bg-amber-50/50">
+            <CardContent className="p-3 text-xs">
+              <p className="font-bold text-amber-900 mb-1.5">
+                {t.collections.pendingUsersTitle} ({pendingRows.length}):
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {pendingRows.map((p) => {
+                  const cust = Array.isArray(p.customers) ? p.customers[0] : p.customers;
+                  return (
+                    <span
+                      key={p.id}
+                      className="rounded border border-amber-300 bg-white px-2 py-0.5 font-medium text-slate-800"
+                    >
+                      {cust?.full_name ?? "-"} ({formatINR(p.expected_amount)})
+                    </span>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Admin Manual Entry Card */}
+        {isAdmin && showManual && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">{t.collections.addManualEntry}</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleManualAdd} className="grid gap-3 sm:grid-cols-4">
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold">{t.customers.fullName}</label>
+                  <Select
+                    value={manualLoanId}
+                    onChange={(e) => {
+                      setManualLoanId(e.target.value);
+                      const l = activeLoans.find((x) => x.id === e.target.value);
+                      if (l) setManualAmount(String(l.daily_installment));
+                    }}
+                    className="h-10"
+                  >
+                    {activeLoans.map((l) => {
+                      const c = Array.isArray(l.customers) ? l.customers[0] : l.customers;
+                      return (
+                        <option key={l.id} value={l.id}>
+                          {c?.full_name} — {l.loan_code} ({formatINR(l.daily_installment)}/d)
+                        </option>
+                      );
+                    })}
+                  </Select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">{t.common.amount}</label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    required
+                    value={manualAmount}
+                    onChange={(e) => setManualAmount(e.target.value)}
+                    className="h-10"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">{t.common.notes}</label>
+                  <Input
+                    value={manualNotes}
+                    onChange={(e) => setManualNotes(e.target.value)}
+                    className="h-10"
+                  />
+                </div>
+                <div className="sm:col-span-4 flex gap-2">
+                  <Button type="submit">{t.common.save}</Button>
+                  <Button type="button" variant="outline" onClick={() => setShowManual(false)}>
+                    {t.common.cancel}
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+        )}
 
         {feedback && (
           <div
@@ -198,7 +433,128 @@ export default function DailyCollectionsPage() {
           </div>
         )}
 
-        <Card>
+        {/* Filter Pills + Sticky Approve Button */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { key: "ALL", label: `${lang === "mr" ? "सर्व" : "All"} (${activeSchedules.length})` },
+                { key: "PENDING", label: `${t.statuses.PENDING} (${pendingRows.length})` },
+                {
+                  key: "PAID",
+                  label: `${t.statuses.PAID} (${
+                    activeSchedules.filter((s) => s.status === "PAID" || s.status === "PARTIALLY_PAID")
+                      .length
+                  })`,
+                },
+                { key: "MISSED", label: `${t.statuses.MISSED} (${notReceivedRows.length})` },
+              ] as const
+            ).map((tab) => (
+              <Button
+                key={tab.key}
+                size="sm"
+                variant={filterMode === tab.key ? "default" : "outline"}
+                onClick={() => setFilterMode(tab.key)}
+                className="h-9 text-xs"
+              >
+                {tab.label}
+              </Button>
+            ))}
+          </div>
+
+          {isAdmin && activeSchedules.length > 0 && (
+            <Button
+              onClick={handleApproveDay}
+              disabled={submitting}
+              variant="success"
+              className="h-10 gap-1.5 font-semibold"
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              {submitting
+                ? t.common.loading
+                : `${t.collections.approveDay} (${formatDateDDMMYYYY(date)})`}
+            </Button>
+          )}
+        </div>
+
+        {/* Mobile Cards View */}
+        <div className="grid gap-3 lg:hidden">
+          {loading ? (
+            <p className="text-sm text-slate-500">{t.common.loading}</p>
+          ) : filteredSchedules.length === 0 ? (
+            <Card>
+              <CardContent className="p-6 text-center text-sm text-slate-500">{t.common.noData}</CardContent>
+            </Card>
+          ) : (
+            filteredSchedules.map((s) => {
+              const cust = Array.isArray(s.customers) ? s.customers[0] : s.customers;
+              const loan = Array.isArray(s.loans) ? s.loans[0] : s.loans;
+              return (
+                <Card key={s.id} className={s.status === "MISSED" ? "border-rose-300 bg-rose-50/40" : ""}>
+                  <CardContent className="space-y-3 p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <Link
+                          href={`/loans?customerId=${s.customer_id}&loanId=${s.loan_id}`}
+                          className="text-base font-bold text-slate-900 hover:underline"
+                        >
+                          {cust?.full_name ?? "-"}
+                        </Link>
+                        <p className="font-mono text-xs text-slate-500">
+                          {loan?.loan_code} • Day {s.day_number}/{loan?.duration_days}
+                        </p>
+                      </div>
+                      <StatusBadge status={s.status} />
+                    </div>
+
+                    <div className="flex justify-between rounded bg-slate-50 px-2.5 py-1.5 text-xs">
+                      <span>
+                        {t.loans.expectedDaily}: <strong>{formatINR(s.expected_amount)}</strong>
+                      </span>
+                      <span>
+                        {t.loans.actualReceived}:{" "}
+                        <strong className="text-emerald-700">{formatINR(s.actual_received_amount)}</strong>
+                      </span>
+                    </div>
+
+                    {isAdmin && (
+                      <div className="flex items-center gap-2">
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={amounts[s.id] ?? ""}
+                          onChange={(e) => handleAmountChange(s.id, e.target.value)}
+                          className="h-10 flex-1 text-base font-semibold"
+                        />
+                        <Button
+                          size="sm"
+                          variant="success"
+                          className="h-10 px-3"
+                          onClick={() => handleSaveSingle(s)}
+                        >
+                          <Check className="h-4 w-4 mr-1" />
+                          {t.collections.saveEntry}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          className="h-10 px-3"
+                          onClick={() => handleSaveSingle(s, 0)}
+                        >
+                          0
+                        </Button>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              );
+            })
+          )}
+        </div>
+
+        {/* Desktop Table View */}
+        <Card className="hidden lg:block">
           <CardContent className="overflow-x-auto p-0">
             <table className="w-full text-left text-xs">
               <thead className="border-b bg-slate-50 font-semibold text-slate-600">
@@ -209,8 +565,8 @@ export default function DailyCollectionsPage() {
                   <th className="px-3 py-3">{t.loans.expectedDaily}</th>
                   <th className="px-3 py-3">{t.loans.actualReceived}</th>
                   <th className="px-3 py-3">{t.common.status}</th>
-                  {canWrite && <th className="px-3 py-3">{t.common.amount}</th>}
-                  {canWrite && <th className="px-3 py-3">{t.common.actions}</th>}
+                  {isAdmin && <th className="px-3 py-3">{t.common.amount}</th>}
+                  {isAdmin && <th className="px-3 py-3">{t.common.actions}</th>}
                 </tr>
               </thead>
               <tbody className="divide-y">
@@ -220,87 +576,77 @@ export default function DailyCollectionsPage() {
                       {t.common.loading}
                     </td>
                   </tr>
-                ) : schedules.length === 0 ? (
+                ) : filteredSchedules.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
                       {t.common.noData}
                     </td>
                   </tr>
                 ) : (
-                  schedules.map((s) => {
+                  filteredSchedules.map((s) => {
                     const cust = Array.isArray(s.customers) ? s.customers[0] : s.customers;
                     const loan = Array.isArray(s.loans) ? s.loans[0] : s.loans;
                     return (
-                      <tr key={s.id} className="hover:bg-slate-50">
+                      <tr
+                        key={s.id}
+                        className={s.status === "MISSED" ? "bg-rose-50/60" : "hover:bg-slate-50"}
+                      >
                         <td className="px-3 py-2.5">
-                          <Link href={`/customers/${s.customer_id}`} className="font-semibold hover:underline">
+                          <Link
+                            href={`/loans?customerId=${s.customer_id}&loanId=${s.loan_id}`}
+                            className="text-sm font-bold text-slate-900 hover:underline"
+                          >
                             {cust?.full_name ?? "-"}
                           </Link>
                           <div className="font-mono text-[11px] text-slate-500">{cust?.customer_code}</div>
                         </td>
-                        <td className="px-3 py-2.5">
-                          <Link href={`/loans/${s.loan_id}/ledger`} className="font-mono font-semibold text-primary hover:underline">
-                            {loan?.loan_code}
-                          </Link>
+                        <td className="px-3 py-2.5 font-mono font-semibold text-primary">
+                          {loan?.loan_code}
                         </td>
-                        <td className="px-3 py-2.5 text-center">{s.day_number}</td>
+                        <td className="px-3 py-2.5">
+                          {s.day_number} / {loan?.duration_days}
+                        </td>
                         <td className="px-3 py-2.5">{formatINR(s.expected_amount)}</td>
-                        <td className="px-3 py-2.5 font-semibold text-emerald-700">
+                        <td className="px-3 py-2.5 font-bold text-emerald-700">
                           {formatINR(s.actual_received_amount)}
                         </td>
                         <td className="px-3 py-2.5">
                           <StatusBadge status={s.status} />
                         </td>
-                        {canWrite && (
+                        {isAdmin && (
                           <td className="px-3 py-2.5">
-                            {loan?.status === "ACTIVE" && s.status !== "CANCELLED" && (
-                              <Input
-                                type="number"
-                                min="1"
-                                step="0.01"
-                                value={amounts[s.id] ?? ""}
-                                onChange={(e) => setAmounts({ ...amounts, [s.id]: e.target.value })}
-                                className="h-7 w-24 text-xs"
-                              />
-                            )}
+                            <Input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={amounts[s.id] ?? ""}
+                              onChange={(e) => handleAmountChange(s.id, e.target.value)}
+                              className="h-8 w-24 text-xs font-semibold"
+                            />
                           </td>
                         )}
-                        {canWrite && (
+                        {isAdmin && (
                           <td className="px-3 py-2.5">
-                            {loan?.status === "ACTIVE" && s.status !== "CANCELLED" && (
-                              <div className="flex flex-wrap gap-1.5">
-                                <Button
-                                  size="sm"
-                                  variant="success"
-                                  className="h-7 px-2 text-xs gap-1"
-                                  onClick={() => handlePay(s)}
-                                >
-                                  <Check className="h-3 w-3" />
-                                  {t.collections.recordPayment}
-                                </Button>
-                                {Number(s.actual_received_amount) === 0 && s.status === "PENDING" && (
-                                  <Button
-                                    size="sm"
-                                    variant="destructive"
-                                    className="h-7 px-2 text-xs gap-1"
-                                    onClick={() => handleMarkMissed(s.id, "MARK_MISSED")}
-                                  >
-                                    <XCircle className="h-3 w-3" />
-                                    {t.collections.markMissed}
-                                  </Button>
-                                )}
-                                {s.status === "MISSED" && (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-7 px-2 text-xs"
-                                    onClick={() => handleMarkMissed(s.id, "KEEP_PENDING")}
-                                  >
-                                    {t.collections.keepPending}
-                                  </Button>
-                                )}
-                              </div>
-                            )}
+                            <div className="flex flex-wrap gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="success"
+                                className="h-8 px-2.5 text-xs gap-1"
+                                onClick={() => handleSaveSingle(s)}
+                              >
+                                <Check className="h-3 w-3" />
+                                {t.collections.saveEntry}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="destructive"
+                                className="h-8 px-2.5 text-xs gap-1"
+                                onClick={() => handleSaveSingle(s, 0)}
+                              >
+                                <XCircle className="h-3 w-3" />
+                                {t.collections.markNotReceived}
+                              </Button>
+                            </div>
                           </td>
                         )}
                       </tr>
@@ -313,5 +659,13 @@ export default function DailyCollectionsPage() {
         </Card>
       </div>
     </AppShell>
+  );
+}
+
+export default function DailyCollectionsPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-sm">Loading...</div>}>
+      <DailyCollectionsInner />
+    </Suspense>
   );
 }

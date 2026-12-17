@@ -16,10 +16,7 @@ export interface TranslationDictionary {
     collections: string;
     calendar: string;
     reports: string;
-    telegram: string;
-    users: string;
     auditLogs: string;
-    settings: string;
     guide: string;
     logout: string;
     login: string;
@@ -64,10 +61,11 @@ export interface TranslationDictionary {
     required: string;
     yes: string;
     no: string;
+    readOnlyBadge: string;
   };
   roles: {
     ADMIN: string;
-    STAFF: string;
+    VIEWER: string;
     GUEST: string;
   };
   statuses: {
@@ -82,35 +80,31 @@ export interface TranslationDictionary {
     MISSED: string;
     REVERSED: string;
     COMMITTED: string;
-    VALID: string;
-    NEEDS_REVIEW: string;
-    DUPLICATE: string;
-    INVALID: string;
-    PROCESSED: string;
-    FAILED: string;
+    APPROVED: string;
   };
   dashboard: {
     title: string;
     subtitle: string;
     totalCustomers: string;
-    activeLoans: string;
+    openLoans: string;
+    totalLoansCount: string;
     principalDisbursed: string;
+    dailyRecoveryTarget: string;
     contractualRepayment: string;
     actualReceived: string;
     remainingRepayment: string;
     todayExpected: string;
     todayActual: string;
-    missedAndPartial: string;
-    pendingTelegram: string;
-    duplicateAlerts: string;
-    processingErrors: string;
+    notReceivedHighlight: string;
+    unapprovedPopupTitle: string;
+    unapprovedPopupDesc: string;
+    viewAndApprove: string;
     completedAndPreclosed: string;
     dailyTrend: string;
     quickActions: string;
     recordCollection: string;
     newCustomer: string;
     generateSchedules: string;
-    viewTelegramBatches: string;
   };
   customers: {
     title: string;
@@ -122,19 +116,20 @@ export interface TranslationDictionary {
     address: string;
     registrationDate: string;
     referenceId: string;
-    disambiguationNotice: string;
-    duplicateMatchWarning: string;
+    uniqueNameNotice: string;
     archiveConfirm: string;
     cannotDeleteHistory: string;
     loanHistory: string;
     newLoan: string;
     activeLoanBlock: string;
+    historicalDataLabel: string;
   };
   loans: {
     title: string;
     plansTitle: string;
     loanId: string;
     plan: string;
+    planIdAuto: string;
     originalPrincipal: string;
     dailyInstallment: string;
     durationDays: string;
@@ -170,21 +165,27 @@ export interface TranslationDictionary {
     additionalSameDay: string;
     additionalReason: string;
     adminOverride: string;
+    searchUserPrompt: string;
+    selectMonth: string;
+    allMonths: string;
+    selectTerm: string;
   };
   collections: {
     title: string;
     subtitle: string;
     businessDate: string;
-    generateTodaySchedules: string;
     expectedToday: string;
     collectedToday: string;
     pendingCount: string;
-    markMissed: string;
+    notReceivedCount: string;
+    markNotReceived: string;
     keepPending: string;
-    recordPayment: string;
-    duplicateWarningTitle: string;
-    duplicateWarningDesc: string;
-    approveAdditional: string;
+    saveEntry: string;
+    approveDay: string;
+    approvedBadge: string;
+    pendingApprovalBadge: string;
+    pendingUsersTitle: string;
+    addManualEntry: string;
   };
   calendar: {
     title: string;
@@ -197,12 +198,13 @@ export interface TranslationDictionary {
     allCustomersDaily: string;
     customerMonthly: string;
     selectCustomer: string;
+    usersReceivedLabel: string;
   };
   reports: {
     title: string;
     subtitle: string;
-    customerPdf: string;
-    businessReports: string;
+    allUsersScope: string;
+    particularUserScope: string;
     dailyCollections: string;
     monthlyCollections: string;
     customerWise: string;
@@ -211,30 +213,8 @@ export interface TranslationDictionary {
     outstandingRepayment: string;
     principalDisbursement: string;
     preclosureRenewal: string;
+    customerLedger: string;
     selectReportType: string;
-  };
-  telegram: {
-    title: string;
-    subtitle: string;
-    authorizedGroups: string;
-    authorizedUsers: string;
-    batches: string;
-    notificationLogs: string;
-    confirmBatch: string;
-    cancelBatch: string;
-    approveEntry: string;
-    rejectEntry: string;
-    missingCustomers: string;
-    missingRuleNotice: string;
-    addGroup: string;
-    addUser: string;
-    webhookInfo: string;
-  };
-  users: {
-    title: string;
-    subtitle: string;
-    selfRoleWarning: string;
-    bootstrapNotice: string;
   };
   audit: {
     title: string;
@@ -246,14 +226,6 @@ export interface TranslationDictionary {
     newValue: string;
     actor: string;
     timestamp: string;
-  };
-  settings: {
-    title: string;
-    subtitle: string;
-    companyNameMr: string;
-    companyNameEn: string;
-    directSinglePay: string;
-    directSinglePayDesc: string;
   };
   guide: {
     title: string;

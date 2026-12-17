@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuthenticatedActor, requireRole } from "@/lib/permissions/roles";
+import { requireAuthenticatedActor } from "@/lib/permissions/roles";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
   generateBusinessReportPdf,
@@ -9,50 +9,66 @@ import { formatINR } from "@/lib/calculations/money";
 import { formatDateDDMMYYYY, getTodayIST } from "@/lib/calculations/date";
 import { apiErrorResponse } from "@/lib/api/response";
 
-async function getCompanyName(lang: "mr" | "en"): Promise<string> {
-  const admin = createAdminClient();
-  const { data } = await admin
-    .from("application_settings")
-    .select("setting_value")
-    .eq("setting_key", "company_profile")
-    .maybeSingle();
-  const val = (data?.setting_value ?? {}) as { name_mr?: string; name_en?: string };
+function getCompanyName(lang: "mr" | "en"): string {
   return lang === "en"
-    ? val.name_en || "Microfinance Daily Collection Ledger"
-    : val.name_mr || "मायक्रोफायनान्स दैनिक वसुली नोंदवही";
+    ? "Microfinance Daily Collection Ledger"
+    : "मायक्रोफायनान्स दैनिक वसुली नोंदवही";
 }
 
 export async function GET(request: NextRequest) {
   try {
-    const actor = await requireAuthenticatedActor();
+    await requireAuthenticatedActor();
     const { searchParams } = new URL(request.url);
-    const type = searchParams.get("type") || "customer_ledger";
+    const type = searchParams.get("type") || "daily_collections";
+    const scope = searchParams.get("scope") || (searchParams.get("loanId") ? "user" : "all");
     const loanId = searchParams.get("loanId");
+    const customerId = searchParams.get("customerId");
     const from = searchParams.get("from") || getTodayIST().slice(0, 7) + "-01";
     const to = searchParams.get("to") || getTodayIST();
     const lang = searchParams.get("lang") === "en" ? "en" : "mr";
 
     const admin = createAdminClient();
-    const companyName = await getCompanyName(lang);
+    const companyName = getCompanyName(lang);
 
-    if (type === "customer_ledger") {
-      if (!loanId) throw new Error("LOAN_NOT_FOUND: loanId query parameter is required");
+    // Particular User Ledger PDF across selected dates (or full loan if no date restriction)
+    if (type === "customer_ledger" || (scope === "user" && loanId)) {
+      let targetLoanId = loanId;
+      if (!targetLoanId && customerId) {
+        const { data: latestLoan } = await admin
+          .from("loans")
+          .select("id")
+          .eq("customer_id", customerId)
+          .order("term_number", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        targetLoanId = latestLoan?.id ?? null;
+      }
+
+      if (!targetLoanId) {
+        throw new Error("LOAN_NOT_FOUND: Please select a customer / loan.");
+      }
+
       const { data: loan } = await admin
         .from("loans")
         .select("*, customers(*)")
-        .eq("id", loanId)
+        .eq("id", targetLoanId)
         .single();
 
       if (!loan) throw new Error("LOAN_NOT_FOUND: Loan not found");
       const customer = Array.isArray(loan.customers) ? loan.customers[0] : loan.customers;
 
+      let schedQuery = admin
+        .from("collection_schedules")
+        .select("*")
+        .eq("loan_id", targetLoanId)
+        .order("day_number", { ascending: true });
+
+      if (searchParams.get("from")) schedQuery = schedQuery.gte("scheduled_date", from);
+      if (searchParams.get("to")) schedQuery = schedQuery.lte("scheduled_date", to);
+
       const [{ data: schedules }, { data: closures }] = await Promise.all([
-        admin
-          .from("collection_schedules")
-          .select("*")
-          .eq("loan_id", loanId)
-          .order("day_number", { ascending: true }),
-        admin.from("loan_closures").select("*").eq("loan_id", loanId),
+        schedQuery,
+        admin.from("loan_closures").select("*").eq("loan_id", targetLoanId),
       ]);
 
       let cumulative = 0;
@@ -76,9 +92,9 @@ export async function GET(request: NextRequest) {
         companyName,
         customerCode: customer?.customer_code ?? "-",
         customerName: customer?.full_name ?? "-",
-        mobileNumber: customer?.mobile_number ?? "-",
-        address: customer?.address ?? "-",
-        loanCode: loan.loan_code,
+        mobileNumber: customer?.mobile_number || "-",
+        address: customer?.address || "-",
+        loanCode: `${loan.loan_code} (Term #${loan.term_number ?? 1})`,
         planName: loan.plan_name_snapshot,
         startDateISO: loan.start_date,
         expectedEndDateISO: loan.expected_end_date,
@@ -104,14 +120,9 @@ export async function GET(request: NextRequest) {
       return new NextResponse(new Uint8Array(pdfBuffer), {
         headers: {
           "Content-Type": "application/pdf",
-          "Content-Disposition": `attachment; filename="${loan.loan_code}-ledger.pdf"`,
+          "Content-Disposition": `attachment; filename="${loan.loan_code}-${from}-to-${to}.pdf"`,
         },
       });
-    }
-
-    // Restricted business reports require ADMIN or STAFF
-    if (actor.profile.role === "GUEST") {
-      await requireRole(["ADMIN", "STAFF"]);
     }
 
     let title = "";
@@ -129,13 +140,20 @@ export async function GET(request: NextRequest) {
           ? "Monthly Collections Report"
           : "मासिक वसुली अहवाल";
 
-      const { data: txns } = await admin
+      let txnQuery = admin
         .from("payment_transactions")
-        .select("txn_code, payment_date, amount, payment_mode, payment_channel, status, customers(customer_code, full_name), loans(loan_code)")
+        .select(
+          "txn_code, payment_date, amount, payment_mode, payment_channel, status, customers(customer_code, full_name), loans(loan_code, term_number)"
+        )
         .gte("payment_date", from)
         .lte("payment_date", to)
         .eq("status", "COMMITTED")
         .order("payment_date", { ascending: true });
+
+      if (scope === "user" && customerId) txnQuery = txnQuery.eq("customer_id", customerId);
+      if (scope === "user" && loanId) txnQuery = txnQuery.eq("loan_id", loanId);
+
+      const { data: txns } = await txnQuery;
 
       columns =
         lang === "en"
@@ -164,14 +182,21 @@ export async function GET(request: NextRequest) {
         },
       ];
     } else if (type === "missed_collections") {
-      title = lang === "en" ? "Missed & Pending Collections Report" : "अप्राप्त / थकित हप्ते अहवाल";
-      const { data: missed } = await admin
+      title = lang === "en" ? "Not Received / Missed Collections Report" : "अप्राप्त हप्ते अहवाल";
+      let missedQuery = admin
         .from("collection_schedules")
-        .select("scheduled_date, expected_amount, actual_received_amount, status, customers(customer_code, full_name), loans(loan_code)")
+        .select(
+          "scheduled_date, expected_amount, actual_received_amount, status, customers(customer_code, full_name), loans(loan_code)"
+        )
         .gte("scheduled_date", from)
         .lte("scheduled_date", to)
         .in("status", ["MISSED", "PARTIALLY_PAID"])
         .order("scheduled_date", { ascending: false });
+
+      if (scope === "user" && customerId) missedQuery = missedQuery.eq("customer_id", customerId);
+      if (scope === "user" && loanId) missedQuery = missedQuery.eq("loan_id", loanId);
+
+      const { data: missed } = await missedQuery;
 
       columns =
         lang === "en"
@@ -187,17 +212,24 @@ export async function GET(request: NextRequest) {
           loan?.loan_code ?? "-",
           formatINR(Number(m.expected_amount)),
           formatINR(Number(m.actual_received_amount)),
-          m.status,
+          m.status === "MISSED" ? "NOT RECEIVED" : m.status,
         ];
       });
     } else if (type === "preclosure_renewal") {
-      title = lang === "en" ? "Preclosure & Renewal Report" : "मुदतपूर्व बंद व नूतनीकरण अहवाल";
-      const { data: closures } = await admin
+      title = lang === "en" ? "Loan Closures Report" : "कर्ज समाप्ती अहवाल";
+      let closureQuery = admin
         .from("loan_closures")
-        .select("closure_code, closure_type, closure_date, settlement_amount_received, adjustment_amount, customers(full_name), loans(loan_code)")
+        .select(
+          "closure_code, closure_type, closure_date, settlement_amount_received, adjustment_amount, customers(full_name), loans(loan_code)"
+        )
         .gte("closure_date", from)
         .lte("closure_date", to)
         .order("closure_date", { ascending: false });
+
+      if (scope === "user" && customerId) closureQuery = closureQuery.eq("customer_id", customerId);
+      if (scope === "user" && loanId) closureQuery = closureQuery.eq("loan_id", loanId);
+
+      const { data: closures } = await closureQuery;
 
       columns =
         lang === "en"
@@ -218,42 +250,53 @@ export async function GET(request: NextRequest) {
         ];
       });
     } else {
-      // active_completed_loans / outstanding_repayment / principal_disbursement / customer_wise
       title =
         type === "principal_disbursement"
           ? lang === "en"
-            ? "Principal Disbursement Report"
-            : "मूळ मुद्दल वाटप अहवाल"
+            ? "Principal Disbursed Report"
+            : "वितरित मुद्दल अहवाल"
           : type === "outstanding_repayment"
           ? lang === "en"
-            ? "Outstanding Contractual Repayment Report"
-            : "उर्वरित करारानुसार परतफेड अहवाल"
+            ? "Pending Balance Report"
+            : "बाकी रक्कम अहवाल"
           : lang === "en"
           ? "Loans & Customer-Wise Summary Report"
           : "कर्ज व ग्राहकनिहाय सारांश अहवाल";
 
-      const { data: loans } = await admin
+      let loansQuery = admin
         .from("loans")
-        .select("loan_code, start_date, principal_amount, total_contractual_repayment, total_actual_received, remaining_contractual_repayment, status, customers(customer_code, full_name)")
-        .order("created_at", { ascending: false });
+        .select(
+          "loan_code, term_number, start_date, expected_end_date, principal_amount, total_contractual_repayment, total_actual_received, remaining_contractual_repayment, status, customers(customer_code, full_name)"
+        )
+        .gte("start_date", from)
+        .lte("start_date", to)
+        .order("start_date", { ascending: false });
+
+      if (scope === "user" && customerId) loansQuery = loansQuery.eq("customer_id", customerId);
+      if (scope === "user" && loanId) loansQuery = loansQuery.eq("id", loanId);
+
+      const { data: loans } = await loansQuery;
 
       columns =
         lang === "en"
-          ? ["Loan ID", "Customer", "Start", "Principal", "Contractual", "Received", "Remaining", "Status"]
-          : ["कर्ज क्र.", "ग्राहक", "दिनांक", "मुद्दल", "करार परतफेड", "एकूण जमा", "उर्वरित", "स्थिती"];
+          ? ["Loan ID", "Customer", "Start", "End", "Disbursed", "Receivable", "Received", "Pending", "Status"]
+          : ["कर्ज क्र.", "ग्राहक", "सुरुवात", "समाप्ती", "मुद्दल", "येणे", "जमा", "बाकी", "स्थिती"];
 
       let totalPrincipal = 0;
+      let totalReceivable = 0;
       let totalReceived = 0;
       let totalRemaining = 0;
       rows = (loans ?? []).map((l) => {
         const cust = Array.isArray(l.customers) ? l.customers[0] : l.customers;
         totalPrincipal += Number(l.principal_amount);
+        totalReceivable += Number(l.total_contractual_repayment);
         totalReceived += Number(l.total_actual_received);
         totalRemaining += Number(l.remaining_contractual_repayment);
         return [
-          l.loan_code,
-          `${cust?.full_name ?? "-"} (${cust?.customer_code ?? "-"})`,
+          `${l.loan_code} (T${l.term_number ?? 1})`,
+          `${cust?.full_name ?? "-"}`,
           formatDateDDMMYYYY(l.start_date),
+          formatDateDDMMYYYY(l.expected_end_date),
           formatINR(Number(l.principal_amount)),
           formatINR(Number(l.total_contractual_repayment)),
           formatINR(Number(l.total_actual_received)),
@@ -263,9 +306,10 @@ export async function GET(request: NextRequest) {
       });
 
       summaryTotals = [
-        { label: lang === "en" ? "Total Original Principal" : "एकूण मूळ मुद्दल", value: formatINR(totalPrincipal) },
-        { label: lang === "en" ? "Total Actual Received" : "एकूण प्रत्यक्ष जमा", value: formatINR(totalReceived) },
-        { label: lang === "en" ? "Total Remaining Contractual Repayment" : "एकूण उर्वरित परतफेड", value: formatINR(totalRemaining) },
+        { label: lang === "en" ? "Total Disbursed Principal" : "एकूण वितरित मुद्दल", value: formatINR(totalPrincipal) },
+        { label: lang === "en" ? "Total Receivable" : "एकूण येणे रक्कम", value: formatINR(totalReceivable) },
+        { label: lang === "en" ? "Total Received Till Date" : "एकूण जमा रक्कम", value: formatINR(totalReceived) },
+        { label: lang === "en" ? "Total Pending Balance" : "एकूण बाकी रक्कम", value: formatINR(totalRemaining) },
       ];
     }
 
@@ -281,7 +325,7 @@ export async function GET(request: NextRequest) {
     return new NextResponse(new Uint8Array(pdfBuffer), {
       headers: {
         "Content-Type": "application/pdf",
-        "Content-Disposition": `attachment; filename="${type}-${to}.pdf"`,
+        "Content-Disposition": `attachment; filename="${type}-${from}-to-${to}.pdf"`,
       },
     });
   } catch (err) {

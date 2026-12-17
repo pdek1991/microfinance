@@ -13,14 +13,15 @@ export async function GET(request: NextRequest) {
     const year = searchParams.get("year") || today.slice(0, 4);
     const month = searchParams.get("month") || today.slice(5, 7);
     const from = searchParams.get("from") || `${year}-${month}-01`;
-    const to = searchParams.get("to") || `${year}-${month}-31`;
+    const lastDay = new Date(Number(year), Number(month), 0).getDate();
+    const to = searchParams.get("to") || `${year}-${month}-${String(lastDay).padStart(2, "0")}`;
     const customerId = searchParams.get("customerId");
     const loanId = searchParams.get("loanId");
 
     let schedQuery = admin
       .from("collection_schedules")
       .select(
-        "id, loan_id, customer_id, day_number, scheduled_date, expected_amount, actual_received_amount, status, loans(loan_code, status), customers(customer_code, full_name)"
+        "id, loan_id, customer_id, day_number, scheduled_date, expected_amount, actual_received_amount, status, loans(loan_code, term_number, status), customers(customer_code, full_name)"
       )
       .gte("scheduled_date", from)
       .lte("scheduled_date", to)
@@ -40,24 +41,21 @@ export async function GET(request: NextRequest) {
     if (customerId) closureQuery = closureQuery.eq("customer_id", customerId);
     if (loanId) closureQuery = closureQuery.eq("loan_id", loanId);
 
-    const { data: closures } = await closureQuery;
-
-    let startQuery = admin
-      .from("loans")
-      .select("id, loan_code, customer_id, start_date, principal_amount, customers(customer_code, full_name)")
-      .gte("start_date", from)
-      .lte("start_date", to);
-    if (customerId) startQuery = startQuery.eq("customer_id", customerId);
-    if (loanId) startQuery = startQuery.eq("id", loanId);
-
-    const { data: loanStarts } = await startQuery;
+    const [{ data: closures }, { data: approvals }] = await Promise.all([
+      closureQuery,
+      admin
+        .from("daily_collection_approvals")
+        .select("collection_date, status, received_count, not_received_count, total_collected")
+        .gte("collection_date", from)
+        .lte("collection_date", to),
+    ]);
 
     return NextResponse.json({
       from,
       to,
       schedules: schedules ?? [],
       closures: closures ?? [],
-      loanStarts: loanStarts ?? [],
+      approvals: approvals ?? [],
     });
   } catch (err) {
     return apiErrorResponse(err);

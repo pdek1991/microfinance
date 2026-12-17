@@ -1,132 +1,231 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useState } from "react";
-import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { useLanguage } from "@/lib/i18n/context";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input, Textarea } from "@/components/ui/input";
+import { Input, Select } from "@/components/ui/input";
 import { StatusBadge } from "@/components/StatusBadge";
 import { formatDateDDMMYYYY, getTodayIST } from "@/lib/calculations/date";
 import { formatINR } from "@/lib/calculations/money";
-import type { Customer } from "@/types/database";
-import { Search, UserPlus, AlertCircle } from "lucide-react";
+import type { Customer, Loan, LoanPlan, Profile } from "@/types/database";
+import { Search, UserPlus, AlertCircle, ChevronRight } from "lucide-react";
 
 interface CustomerWithLoans extends Customer {
-  loans?: Array<{
-    id: string;
-    loan_code: string;
-    status: string;
-    remaining_contractual_repayment: number;
-  }>;
+  loans?: Loan[];
 }
 
 function CustomersInner() {
   const { lang, t } = useLanguage();
+  const router = useRouter();
   const searchParams = useSearchParams();
   const initialQ = searchParams.get("q") ?? "";
+  const openCreateParam = searchParams.get("new") === "1";
 
   const [q, setQ] = useState(initialQ);
-  const [statusFilter, setStatusFilter] = useState("ACTIVE");
+  const [statusFilter, setStatusFilter] = useState("ALL");
   const [customers, setCustomers] = useState<CustomerWithLoans[]>([]);
+  const [plans, setPlans] = useState<LoanPlan[]>([]);
+  const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
-  const [showCreate, setShowCreate] = useState(false);
+  const [showCreate, setShowCreate] = useState(openCreateParam);
 
+  // Unified Customer + Loan (including historical data) form state
   const [fullName, setFullName] = useState("");
   const [mobileNumber, setMobileNumber] = useState("");
   const [address, setAddress] = useState("");
-  const [registrationDate, setRegistrationDate] = useState(getTodayIST());
-  const [referenceId, setReferenceId] = useState("");
+  const [selectedPlanId, setSelectedPlanId] = useState("");
+  const [durationDays, setDurationDays] = useState("45");
+  const [principalAmount, setPrincipalAmount] = useState("");
+  const [dailyAmount, setDailyAmount] = useState("");
+  const [totalReceivable, setTotalReceivable] = useState("");
+  const [startDate, setStartDate] = useState(getTodayIST());
+  const [historicalReceived, setHistoricalReceived] = useState("0");
+  const [allowExistingClosed, setAllowExistingClosed] = useState(false);
   const [notes, setNotes] = useState("");
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  const loadCustomers = useCallback(async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(
-        `/api/customers?q=${encodeURIComponent(q)}&status=${encodeURIComponent(statusFilter)}`
-      );
-      if (res.ok) {
-        const data = await res.json();
+      const [custRes, planRes, meRes] = await Promise.all([
+        fetch(`/api/customers?q=${encodeURIComponent(q)}&status=ALL`),
+        fetch("/api/loan-plans"),
+        fetch("/api/auth/me"),
+      ]);
+      if (custRes.ok) {
+        const data = await custRes.json();
         setCustomers(data.customers ?? []);
+      }
+      if (planRes.ok) {
+        const pData = await planRes.json();
+        setPlans((pData.plans ?? []).filter((p: LoanPlan) => p.is_active));
+      }
+      if (meRes.ok) {
+        const me = await meRes.json();
+        setProfile(me.profile);
       }
     } finally {
       setLoading(false);
     }
-  }, [q, statusFilter]);
+  }, [q]);
 
   useEffect(() => {
-    loadCustomers();
-  }, [loadCustomers]);
+    loadData();
+  }, [loadData]);
+
+  const handlePlanSelect = (planId: string) => {
+    setSelectedPlanId(planId);
+    const plan = plans.find((p) => p.id === planId);
+    if (plan) {
+      setDurationDays(String(plan.duration_days));
+      if (Number(plan.principal_amount) > 0) {
+        setPrincipalAmount(String(plan.principal_amount));
+      }
+      setDailyAmount(String(plan.daily_installment));
+      setTotalReceivable(String(plan.total_contractual_repayment));
+    }
+  };
+
+  // Auto-sync total receivable when daily or duration changes
+  const handleDailyOrDurationChange = (nextDaily: string, nextDays: string) => {
+    setDailyAmount(nextDaily);
+    setDurationDays(nextDays);
+    const dVal = Number(nextDaily) || 0;
+    const daysVal = Number.parseInt(nextDays, 10) || 0;
+    if (dVal > 0 && daysVal > 0) {
+      setTotalReceivable(String(Math.round(dVal * daysVal * 100) / 100));
+    }
+  };
+
+  const duplicateNameMatch = customers.find(
+    (c) => c.full_name.trim().toLowerCase() === fullName.trim().toLowerCase()
+  );
+  const duplicateHasActiveLoan = Boolean(
+    duplicateNameMatch?.loans?.some((l) => l.status === "ACTIVE")
+  );
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    const res = await fetch("/api/customers", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        full_name: fullName,
-        mobile_number: mobileNumber,
-        address,
-        registration_date: registrationDate,
-        reference_id: referenceId || null,
-        notes: notes || null,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setFeedback({ type: "err", text: lang === "mr" ? data.message_mr : data.message });
+
+    if (duplicateNameMatch && duplicateHasActiveLoan) {
+      setFeedback({
+        type: "err",
+        text:
+          lang === "mr"
+            ? `"${fullName}" या नावाचे सक्रिय कर्ज आधीच चालू आहे. दुबार नोंद जतन करता येणार नाही.`
+            : `Duplicate entry: "${fullName}" already has an active loan and cannot be saved again.`,
+      });
       return;
     }
-    setFeedback({
-      type: "ok",
-      text:
-        lang === "mr"
-          ? `ग्राहक नोंदणी पूर्ण: ${data.customer.customer_code} (${data.customer.full_name})`
-          : `Customer registered: ${data.customer.customer_code} (${data.customer.full_name})`,
-    });
-    setFullName("");
-    setMobileNumber("");
-    setAddress("");
-    setReferenceId("");
-    setNotes("");
-    setShowCreate(false);
-    loadCustomers();
-  };
 
-  const handleArchiveToggle = async (customer: CustomerWithLoans) => {
-    const nextStatus = customer.status === "ACTIVE" ? "ARCHIVED" : "ACTIVE";
-    const res = await fetch(`/api/customers/${customer.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: nextStatus }),
-    });
-    if (res.ok) {
-      loadCustomers();
+    if (duplicateNameMatch && !allowExistingClosed) {
+      setFeedback({
+        type: "err",
+        text:
+          lang === "mr"
+            ? `"${fullName}" हे नाव आधीच अस्तित्वात आहे. जुने कर्ज बंद असल्यास नवीन टर्मसाठी खालील पर्याय निवडा.`
+            : `Duplicate name "${fullName}" already exists. If their previous loan is completed, check "Add new loan term for existing closed customer".`,
+      });
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const selectedPlan = plans.find((p) => p.id === selectedPlanId);
+      const res = await fetch("/api/customers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          full_name: fullName.trim(),
+          mobile_number: mobileNumber.trim(),
+          address: address.trim(),
+          registration_date: startDate,
+          notes: notes || null,
+          create_loan: true,
+          allow_existing_closed_customer: allowExistingClosed,
+          plan_id: selectedPlanId || null,
+          plan_name: selectedPlan?.name || `${durationDays} Days Plan`,
+          principal_amount: Number(principalAmount),
+          daily_installment: Number(dailyAmount),
+          duration_days: Number.parseInt(durationDays, 10),
+          total_repayment: totalReceivable
+            ? Number(totalReceivable)
+            : Number(dailyAmount) * Number.parseInt(durationDays, 10),
+          start_date: startDate,
+          historical_received: Number(historicalReceived || 0),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setFeedback({ type: "err", text: lang === "mr" ? data.message_mr || data.message : data.message });
+        return;
+      }
+
+      setFeedback({
+        type: "ok",
+        text:
+          lang === "mr"
+            ? `जतन झाले: ${data.customer.full_name} (${data.loan?.loan_code ?? data.customer.customer_code})`
+            : `Saved: ${data.customer.full_name} (${data.loan?.loan_code ?? data.customer.customer_code})`,
+      });
+      setFullName("");
+      setMobileNumber("");
+      setAddress("");
+      setPrincipalAmount("");
+      setDailyAmount("");
+      setTotalReceivable("");
+      setHistoricalReceived("0");
+      setAllowExistingClosed(false);
+      setNotes("");
+      setShowCreate(false);
+      loadData();
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const multipleMatches = q.trim().length > 0 && customers.length > 1;
+  const isAdmin = profile?.role === "ADMIN";
+
+  // Build rows with latest/active loan summary
+  const rows = customers
+    .map((c) => {
+      const loansList = c.loans ?? [];
+      const activeLoan = loansList.find((l) => l.status === "ACTIVE");
+      const primaryLoan = activeLoan ?? loansList[0] ?? null;
+      return { customer: c, primaryLoan, loansCount: loansList.length };
+    })
+    .filter(({ primaryLoan }) => {
+      if (statusFilter === "ALL") return true;
+      if (!primaryLoan) return false;
+      return primaryLoan.status === statusFilter;
+    });
+
+  const openCustomerInLoans = (customerId: string, loanId?: string) => {
+    const query = loanId
+      ? `/loans?customerId=${customerId}&loanId=${loanId}`
+      : `/loans?customerId=${customerId}`;
+    router.push(query);
+  };
 
   return (
     <AppShell>
-      <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">{t.customers.title}</h1>
-            <p className="text-sm text-slate-500">{t.customers.subtitle}</p>
+            <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">{t.customers.title}</h1>
+            <p className="text-xs text-slate-500 sm:text-sm">{t.customers.subtitle}</p>
           </div>
-          <Button onClick={() => setShowCreate(!showCreate)} className="gap-1.5">
-            <UserPlus className="h-4 w-4" />
-            {t.customers.addNew}
-          </Button>
-        </div>
-
-        <div className="rounded-md border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-900">
-          {t.customers.disambiguationNotice}
+          {isAdmin && (
+            <Button onClick={() => setShowCreate(!showCreate)} className="h-10 gap-1.5">
+              <UserPlus className="h-4 w-4" />
+              {t.customers.addNew}
+            </Button>
+          )}
         </div>
 
         {feedback && (
@@ -141,44 +240,202 @@ function CustomersInner() {
           </div>
         )}
 
-        {showCreate && (
+        {isAdmin && showCreate && (
           <Card>
             <CardHeader>
-              <CardTitle>{t.customers.addNew}</CardTitle>
+              <CardTitle className="text-base">{t.customers.addNew}</CardTitle>
             </CardHeader>
             <CardContent>
-              <form onSubmit={handleCreate} className="grid gap-4 md:grid-cols-2">
+              <div className="mb-3 rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
+                {t.customers.uniqueNameNotice}
+              </div>
+
+              <form onSubmit={handleCreate} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium">{t.customers.fullName} *</label>
-                  <Input required value={fullName} onChange={(e) => setFullName(e.target.value)} />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium">{t.customers.mobileNumber} *</label>
-                  <Input required value={mobileNumber} onChange={(e) => setMobileNumber(e.target.value)} />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium">{t.customers.address} *</label>
-                  <Input required value={address} onChange={(e) => setAddress(e.target.value)} />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium">{t.customers.registrationDate}</label>
+                  <label className="mb-1 block text-xs font-semibold">{t.customers.fullName} *</label>
                   <Input
-                    type="date"
-                    value={registrationDate}
-                    onChange={(e) => setRegistrationDate(e.target.value)}
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder={lang === "mr" ? "उदा. राहुल पाटील" : "Unique customer name"}
+                    className="h-10"
+                  />
+                  {duplicateNameMatch && (
+                    <div className="mt-1.5 rounded border border-rose-300 bg-rose-50 p-2 text-[11px] text-rose-800">
+                      <div className="flex items-center gap-1 font-semibold">
+                        <AlertCircle className="h-3.5 w-3.5" />
+                        {duplicateHasActiveLoan
+                          ? lang === "mr"
+                            ? "दुबार नोंद! या नावाचे सक्रिय कर्ज आधीच चालू आहे."
+                            : "Duplicate! This customer already has an active loan."
+                          : lang === "mr"
+                          ? "हे नाव आधीच आहे (जुने कर्ज बंद आहे)."
+                          : "Customer exists (previous loan is closed)."}
+                      </div>
+                      {!duplicateHasActiveLoan && (
+                        <label className="mt-1.5 flex items-center gap-1.5 font-medium text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={allowExistingClosed}
+                            onChange={(e) => setAllowExistingClosed(e.target.checked)}
+                          />
+                          {lang === "mr"
+                            ? "जुने कर्ज पूर्ण झाल्याने नवीन कर्ज टर्म जोडा"
+                            : "Add new loan term for this closed customer"}
+                        </label>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">
+                    {t.loans.plan} ({lang === "mr" ? "किंवा खाली सानुकूल भरा" : "or custom below"})
+                  </label>
+                  <Select
+                    value={selectedPlanId}
+                    onChange={(e) => handlePlanSelect(e.target.value)}
+                    className="h-10"
+                  >
+                    <option value="">{lang === "mr" ? "-- सानुकूल / निवडा --" : "-- Custom / Select Plan --"}</option>
+                    {plans.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.plan_uid} — {p.name} ({p.duration_days}d, {formatINR(p.total_contractual_repayment)})
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">{t.loans.durationDays} *</label>
+                  <div className="flex gap-1.5">
+                    {[30, 45, 60].map((d) => (
+                      <Button
+                        key={d}
+                        type="button"
+                        size="sm"
+                        variant={durationDays === String(d) ? "default" : "outline"}
+                        onClick={() => handleDailyOrDurationChange(dailyAmount, String(d))}
+                        className="h-10 px-2.5"
+                      >
+                        {d}d
+                      </Button>
+                    ))}
+                    <Input
+                      type="number"
+                      min="1"
+                      required
+                      value={durationDays}
+                      onChange={(e) => handleDailyOrDurationChange(dailyAmount, e.target.value)}
+                      className="h-10 w-20"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">{t.loans.originalPrincipal} (₹) *</label>
+                  <Input
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    required
+                    value={principalAmount}
+                    onChange={(e) => setPrincipalAmount(e.target.value)}
+                    placeholder="e.g. 40000"
+                    className="h-10"
                   />
                 </div>
+
                 <div>
-                  <label className="mb-1 block text-xs font-medium">{t.customers.referenceId}</label>
-                  <Input value={referenceId} onChange={(e) => setReferenceId(e.target.value)} />
+                  <label className="mb-1 block text-xs font-semibold">{t.loans.dailyInstallment} (₹) *</label>
+                  <Input
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    required
+                    value={dailyAmount}
+                    onChange={(e) => handleDailyOrDurationChange(e.target.value, durationDays)}
+                    placeholder="e.g. 1000"
+                    className="h-10"
+                  />
                 </div>
+
                 <div>
-                  <label className="mb-1 block text-xs font-medium">{t.common.notes}</label>
-                  <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} className="min-h-[38px]" />
+                  <label className="mb-1 block text-xs font-semibold">{t.loans.totalContractualRepayment} (₹) *</label>
+                  <Input
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    required
+                    value={totalReceivable}
+                    onChange={(e) => setTotalReceivable(e.target.value)}
+                    placeholder="Auto: Daily × Days"
+                    className="h-10"
+                  />
                 </div>
-                <div className="flex gap-2 md:col-span-2">
-                  <Button type="submit">{t.common.save}</Button>
-                  <Button type="button" variant="outline" onClick={() => setShowCreate(false)}>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">{t.loans.startDate} *</label>
+                  <Input
+                    type="date"
+                    required
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className="h-10"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">{t.customers.historicalDataLabel}</label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={historicalReceived}
+                    onChange={(e) => setHistoricalReceived(e.target.value)}
+                    placeholder="0"
+                    className="h-10"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">
+                    {t.customers.mobileNumber} ({lang === "mr" ? "ऐच्छिक" : "Optional"})
+                  </label>
+                  <Input
+                    value={mobileNumber}
+                    onChange={(e) => setMobileNumber(e.target.value)}
+                    placeholder="9876543210"
+                    className="h-10"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">
+                    {t.customers.address} ({lang === "mr" ? "ऐच्छिक" : "Optional"})
+                  </label>
+                  <Input
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    className="h-10"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">{t.common.notes}</label>
+                  <Input value={notes} onChange={(e) => setNotes(e.target.value)} className="h-10" />
+                </div>
+
+                <div className="sm:col-span-2 lg:col-span-3 flex gap-2 pt-2">
+                  <Button type="submit" disabled={submitting || duplicateHasActiveLoan} className="h-10">
+                    {submitting ? t.common.loading : t.common.save}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setShowCreate(false)}
+                    className="h-10"
+                  >
                     {t.common.cancel}
                   </Button>
                 </div>
@@ -187,24 +444,25 @@ function CustomersInner() {
           </Card>
         )}
 
-        {/* Search & Filter */}
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[240px]">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+        {/* Search & Status Filter */}
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" />
             <Input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder={`${t.common.search}: ${t.customers.fullName}, ${t.customers.mobileNumber}, CUST-0001`}
-              className="pl-9"
+              placeholder={`${t.common.search}: ${t.customers.fullName}, ${t.loans.loanId}, ${t.customers.mobileNumber}`}
+              className="h-10 pl-9"
             />
           </div>
-          <div className="flex gap-1.5">
-            {["ACTIVE", "ARCHIVED", "ALL"].map((s) => (
+          <div className="flex flex-wrap gap-1.5">
+            {["ALL", "ACTIVE", "COMPLETED", "PRECLOSED"].map((s) => (
               <Button
                 key={s}
                 size="sm"
                 variant={statusFilter === s ? "default" : "outline"}
                 onClick={() => setStatusFilter(s)}
+                className="h-9"
               >
                 {s === "ALL" ? (lang === "mr" ? "सर्व" : "All") : t.statuses[s as keyof typeof t.statuses]}
               </Button>
@@ -212,91 +470,146 @@ function CustomersInner() {
           </div>
         </div>
 
-        {multipleMatches && (
-          <div className="flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{t.customers.duplicateMatchWarning}</span>
-          </div>
-        )}
+        {/* Mobile Card View */}
+        <div className="grid gap-3 lg:hidden">
+          {loading ? (
+            <p className="text-sm text-slate-500">{t.common.loading}</p>
+          ) : rows.length === 0 ? (
+            <Card>
+              <CardContent className="p-6 text-center text-sm text-slate-500">{t.common.noData}</CardContent>
+            </Card>
+          ) : (
+            rows.map(({ customer: c, primaryLoan, loansCount }) => (
+              <Card
+                key={c.id}
+                onClick={() => openCustomerInLoans(c.id, primaryLoan?.id)}
+                className="cursor-pointer transition active:scale-[0.99] hover:border-primary"
+              >
+                <CardContent className="space-y-2.5 p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-base font-bold text-slate-900">{c.full_name}</p>
+                      <p className="font-mono text-xs text-slate-500">
+                        {c.customer_code} {primaryLoan ? `• ${primaryLoan.loan_code} (T${primaryLoan.term_number ?? 1})` : ""}
+                        {loansCount > 1 ? ` • ${loansCount} terms` : ""}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {primaryLoan && <StatusBadge status={primaryLoan.status} />}
+                      <ChevronRight className="h-4 w-4 text-slate-400" />
+                    </div>
+                  </div>
+                  {primaryLoan ? (
+                    <>
+                      <div className="flex justify-between text-xs text-slate-600">
+                        <span>
+                          {t.loans.startDate}: <strong>{formatDateDDMMYYYY(primaryLoan.start_date)}</strong>
+                        </span>
+                        <span>
+                          {t.loans.expectedEndDate}: <strong>{formatDateDDMMYYYY(primaryLoan.expected_end_date)}</strong>
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 rounded-md bg-slate-50 p-2.5 text-xs sm:grid-cols-4">
+                        <div>
+                          <span className="text-slate-500">{t.loans.originalPrincipal}</span>
+                          <p className="font-bold">{formatINR(primaryLoan.principal_amount)}</p>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">{t.loans.totalContractualRepayment}</span>
+                          <p className="font-bold">{formatINR(primaryLoan.total_contractual_repayment)}</p>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">{t.loans.totalActualReceived}</span>
+                          <p className="font-bold text-emerald-700">{formatINR(primaryLoan.total_actual_received)}</p>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">{t.loans.remainingContractualRepayment}</span>
+                          <p className="font-bold text-amber-800">{formatINR(primaryLoan.remaining_contractual_repayment)}</p>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-xs text-slate-400">{lang === "mr" ? "कर्ज नाही" : "No loans yet"}</p>
+                  )}
+                </CardContent>
+              </Card>
+            ))
+          )}
+        </div>
 
-        <Card>
+        {/* Desktop Table View (Clickable rows -> opens customer's daily collection in Loans menu) */}
+        <Card className="hidden lg:block">
           <CardContent className="overflow-x-auto p-0">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b bg-slate-50 text-xs font-semibold text-slate-600">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b bg-slate-50 font-semibold text-slate-600">
                 <tr>
-                  <th className="px-4 py-3">{t.customers.customerId}</th>
-                  <th className="px-4 py-3">{t.customers.fullName}</th>
-                  <th className="px-4 py-3">{t.customers.mobileNumber}</th>
-                  <th className="px-4 py-3">{t.customers.address}</th>
-                  <th className="px-4 py-3">{t.customers.registrationDate}</th>
-                  <th className="px-4 py-3">{t.loans.title}</th>
-                  <th className="px-4 py-3">{t.common.status}</th>
-                  <th className="px-4 py-3">{t.common.actions}</th>
+                  <th className="px-3 py-3">{t.customers.fullName}</th>
+                  <th className="px-3 py-3">{t.loans.originalPrincipal}</th>
+                  <th className="px-3 py-3">{t.loans.startDate}</th>
+                  <th className="px-3 py-3">{t.loans.expectedEndDate}</th>
+                  <th className="px-3 py-3">{t.loans.dailyInstallment}</th>
+                  <th className="px-3 py-3">{t.loans.totalContractualRepayment}</th>
+                  <th className="px-3 py-3">{t.loans.totalActualReceived}</th>
+                  <th className="px-3 py-3">{t.loans.remainingContractualRepayment}</th>
+                  <th className="px-3 py-3">{t.common.status}</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
                 {loading ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
+                    <td colSpan={9} className="px-4 py-6 text-center text-slate-500">
                       {t.common.loading}
                     </td>
                   </tr>
-                ) : customers.length === 0 ? (
+                ) : rows.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
+                    <td colSpan={9} className="px-4 py-6 text-center text-slate-500">
                       {t.common.noData}
                     </td>
                   </tr>
                 ) : (
-                  customers.map((c) => {
-                    const activeLoan = (c.loans ?? []).find((l) => l.status === "ACTIVE");
-                    return (
-                      <tr key={c.id} className="hover:bg-slate-50">
-                        <td className="px-4 py-3 font-mono text-xs font-semibold text-primary">
+                  rows.map(({ customer: c, primaryLoan, loansCount }) => (
+                    <tr
+                      key={c.id}
+                      onClick={() => openCustomerInLoans(c.id, primaryLoan?.id)}
+                      className="cursor-pointer hover:bg-sky-50/70 transition-colors"
+                    >
+                      <td className="px-3 py-3">
+                        <p className="text-sm font-bold text-slate-900">{c.full_name}</p>
+                        <p className="font-mono text-[11px] text-slate-500">
                           {c.customer_code}
-                        </td>
-                        <td className="px-4 py-3 font-medium text-slate-900">{c.full_name}</td>
-                        <td className="px-4 py-3 font-mono text-xs">{c.mobile_number}</td>
-                        <td className="px-4 py-3 text-xs text-slate-600">{c.address}</td>
-                        <td className="px-4 py-3 text-xs">{formatDateDDMMYYYY(c.registration_date)}</td>
-                        <td className="px-4 py-3 text-xs">
-                          {activeLoan ? (
-                            <Link
-                              href={`/loans/${activeLoan.id}/ledger`}
-                              className="font-semibold text-emerald-700 hover:underline"
-                            >
-                              {activeLoan.loan_code} ({formatINR(activeLoan.remaining_contractual_repayment)})
-                            </Link>
-                          ) : (
-                            <span className="text-slate-400">
-                              {(c.loans ?? []).length > 0
-                                ? `${c.loans?.length} ${lang === "mr" ? "जुनी कर्जे" : "past"}`
-                                : "-"}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3">
-                          <StatusBadge status={c.status} />
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex flex-wrap gap-1.5">
-                            <Link href={`/customers/${c.id}`}>
-                              <Button size="sm" variant="outline">
-                                {t.common.viewProfile}
-                              </Button>
-                            </Link>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => handleArchiveToggle(c)}
-                            >
-                              {c.status === "ACTIVE" ? t.common.archive : t.common.restore}
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
+                          {primaryLoan ? ` • ${primaryLoan.loan_code} (T${primaryLoan.term_number ?? 1})` : ""}
+                          {loansCount > 1 ? ` • ${loansCount} terms` : ""}
+                        </p>
+                      </td>
+                      <td className="px-3 py-3 font-semibold">
+                        {primaryLoan ? formatINR(primaryLoan.principal_amount) : "-"}
+                      </td>
+                      <td className="px-3 py-3">
+                        {primaryLoan ? formatDateDDMMYYYY(primaryLoan.start_date) : "-"}
+                      </td>
+                      <td className="px-3 py-3">
+                        {primaryLoan ? formatDateDDMMYYYY(primaryLoan.expected_end_date) : "-"}
+                      </td>
+                      <td className="px-3 py-3">
+                        {primaryLoan
+                          ? `${formatINR(primaryLoan.daily_installment)} × ${primaryLoan.duration_days}d`
+                          : "-"}
+                      </td>
+                      <td className="px-3 py-3 font-semibold">
+                        {primaryLoan ? formatINR(primaryLoan.total_contractual_repayment) : "-"}
+                      </td>
+                      <td className="px-3 py-3 font-bold text-emerald-700">
+                        {primaryLoan ? formatINR(primaryLoan.total_actual_received) : "-"}
+                      </td>
+                      <td className="px-3 py-3 font-bold text-amber-800">
+                        {primaryLoan ? formatINR(primaryLoan.remaining_contractual_repayment) : "-"}
+                      </td>
+                      <td className="px-3 py-3">
+                        {primaryLoan ? <StatusBadge status={primaryLoan.status} /> : "-"}
+                      </td>
+                    </tr>
+                  ))
                 )}
               </tbody>
             </table>

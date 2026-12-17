@@ -5,6 +5,7 @@ import {
   parseRupeesToPaise,
   validatePreclosureSettlement,
 } from "@/lib/calculations/money";
+import { createSessionToken, verifySessionToken } from "@/lib/auth/session";
 
 interface SimSchedule {
   day: number;
@@ -25,8 +26,8 @@ interface SimLoan {
   schedules: SimSchedule[];
 }
 
-describe("Business Rules, Preclosure, Renewal, Audit & RBAC", () => {
-  it("7. authorized additional same-day payment records separately and updates remaining balance", () => {
+describe("Business Rules, Preclosure, Renewal, Audit & Admin-Only RBAC", () => {
+  it("authorized additional same-day payment records separately and updates remaining balance", () => {
     const payments = [parseRupeesToPaise(500), parseRupeesToPaise(500)];
     const bal = calculateLoanBalances({
       originalPrincipalPaise: parseRupeesToPaise(40000),
@@ -37,7 +38,7 @@ describe("Business Rules, Preclosure, Renewal, Audit & RBAC", () => {
     expect(bal.remainingContractualRepaymentPaise).toBe(5900000);
   });
 
-  it("11. preclosure cancels future schedules while preserving past history", () => {
+  it("preclosure cancels future schedules while preserving past history", () => {
     const loan: SimLoan = {
       id: "LN-0001",
       customerId: "CUST-0001",
@@ -73,7 +74,7 @@ describe("Business Rules, Preclosure, Renewal, Audit & RBAC", () => {
     expect(loan.schedules[2].status).toBe("CANCELLED");
   });
 
-  it("12 & 13. blocks new loan until old loan is closed, and preserves old loan after renewal", () => {
+  it("blocks new loan until old loan is closed, and preserves old loan after completion", () => {
     const customerLoans: SimLoan[] = [
       {
         id: "LN-0001",
@@ -104,15 +105,12 @@ describe("Business Rules, Preclosure, Renewal, Audit & RBAC", () => {
       });
     };
 
-    // 12. Blocked while ACTIVE
     expect(() => createLoanGuard("CUST-0001", "LN-0002")).toThrow("ACTIVE_LOAN_EXISTS");
 
-    // Settle & close old loan
     customerLoans[0].received = 60000;
     customerLoans[0].remaining = 0;
     customerLoans[0].status = "COMPLETED";
 
-    // Now renewal succeeds and old loan remains accessible
     createLoanGuard("CUST-0001", "LN-0002");
     expect(customerLoans).toHaveLength(2);
     expect(customerLoans[0].id).toBe("LN-0001");
@@ -120,7 +118,7 @@ describe("Business Rules, Preclosure, Renewal, Audit & RBAC", () => {
     expect(customerLoans[1].id).toBe("LN-0002");
   });
 
-  it("16. financial override records original, new value, and mandatory reason", () => {
+  it("financial override records original, new value, and mandatory reason", () => {
     const auditLogs: Array<{ entity: string; field: string; orig: unknown; next: unknown; reason: string }> = [];
     const applyOverride = (orig: number, next: number, reason: string) => {
       if (!reason.trim()) throw new Error("REASON_REQUIRED");
@@ -140,22 +138,28 @@ describe("Business Rules, Preclosure, Renewal, Audit & RBAC", () => {
     expect(auditLogs[0].next).toBe(1200);
   });
 
-  it("18. historical payment targets the specific loan and recalculates balances", () => {
-    const bal = calculateLoanBalances({
-      originalPrincipalPaise: parseRupeesToPaise(30000),
-      totalContractualRepaymentPaise: parseRupeesToPaise(45000),
-      committedPaymentsPaise: [parseRupeesToPaise(900), parseRupeesToPaise(900)],
-    });
-    expect(bal.totalActualReceivedPaise).toBe(180000);
-    expect(bal.remainingContractualRepaymentPaise).toBe(4320000);
-  });
-
-  it("22. Guest cannot modify financial data; Admin and Staff follow strict RBAC", () => {
+  it("only ADMIN can write financial data; VIEWER and GUEST are strictly read-only", () => {
     expect(canWriteFinancialData("GUEST")).toBe(false);
     expect(isAdminRole("GUEST")).toBe(false);
-    expect(canWriteFinancialData("STAFF")).toBe(true);
-    expect(isAdminRole("STAFF")).toBe(false);
+    expect(canWriteFinancialData("VIEWER")).toBe(false);
+    expect(isAdminRole("VIEWER")).toBe(false);
     expect(canWriteFinancialData("ADMIN")).toBe(true);
     expect(isAdminRole("ADMIN")).toBe(true);
+  });
+
+  it("signs and verifies session tokens reliably for username-based admin login", async () => {
+    const token = await createSessionToken({
+      userId: "11111111-1111-1111-1111-111111111111",
+      email: "pdek@microfinance.local",
+      username: "pdek",
+      role: "ADMIN",
+    });
+    const verified = await verifySessionToken(token);
+    expect(verified).not.toBeNull();
+    expect(verified?.username).toBe("pdek");
+    expect(verified?.role).toBe("ADMIN");
+
+    const tampered = await verifySessionToken(`${token}x`);
+    expect(tampered).toBeNull();
   });
 });

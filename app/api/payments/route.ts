@@ -31,13 +31,12 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const actor = await requireRole(["ADMIN", "STAFF"]);
+    const actor = await requireRole(["ADMIN"]);
     const body = await request.json();
     const parsed = postPaymentSchema.parse(body);
 
     const admin = createAdminClient();
 
-    // Check same-day existing transactions first to return clear duplicate warning if not explicitly approved additional payment
     const { data: existingSameDay } = await admin
       .from("payment_transactions")
       .select("id, txn_code, amount")
@@ -52,21 +51,10 @@ export async function POST(request: NextRequest) {
           {
             error: "DUPLICATE_PAYMENT",
             existingAmount: existingSum,
-            message: `Payment of ₹${existingSum} already recorded for ${parsed.payment_date}. Select Additional Payment with Admin approval to add another payment.`,
-            message_mr: `या दिनांकासाठी (${parsed.payment_date}) आधीच ₹${existingSum} जमा आहेत. अतिरिक्त पेमेंटसाठी प्रशासक मंजुरी व कारण आवश्यक आहे.`,
+            message: `Payment of ₹${existingSum} already recorded for ${parsed.payment_date}. Select Additional Payment to add another payment.`,
+            message_mr: `या दिनांकासाठी (${parsed.payment_date}) आधीच ₹${existingSum} जमा आहेत. अतिरिक्त पेमेंटसाठी कारण लिहून मंजुरी द्या.`,
           },
           { status: 409 }
-        );
-      }
-
-      if (actor.profile.role !== "ADMIN") {
-        return NextResponse.json(
-          {
-            error: "FORBIDDEN",
-            message: "Only ADMIN can approve an additional same-day payment.",
-            message_mr: "त्याच दिवशी अतिरिक्त पेमेंट मंजूर करण्याचा अधिकार केवळ ADMIN ला आहे.",
-          },
-          { status: 403 }
         );
       }
 
@@ -95,7 +83,7 @@ export async function POST(request: NextRequest) {
       p_additional_reason: parsed.additional_payment_reason ?? null,
       p_external_reference: parsed.external_reference ?? null,
       p_entered_by: actor.userId,
-      p_approved_by: parsed.is_additional_payment && actor.profile.role === "ADMIN" ? actor.userId : null,
+      p_approved_by: actor.userId,
       p_notes: parsed.notes ?? null,
     });
 

@@ -19,7 +19,7 @@ const inter = Inter({
 export const metadata: Metadata = {
   title: "मायक्रोफायनान्स नोंदवही | Microfinance Ledger",
   description:
-    "Auditable digital microfinance loan & daily collection register with Marathi/English UI, Telegram group workflow, and A4 PDF reports.",
+    "Mobile-friendly digital microfinance loan & daily collection register with Marathi/English UI and A4 PDF reports.",
 };
 
 export default async function RootLayout({

@@ -23,6 +23,18 @@ export async function PATCH(
 
     if (!existing) throw new Error("PLAN_NOT_FOUND: Loan plan not found");
 
+    if (parsed.name && parsed.name.trim().toLowerCase() !== existing.name.trim().toLowerCase()) {
+      const { data: dupName } = await admin
+        .from("loan_plans")
+        .select("id")
+        .ilike("name", parsed.name.trim())
+        .neq("id", id)
+        .maybeSingle();
+      if (dupName) {
+        throw new Error(`DUPLICATE_PLAN_NAME: Plan name "${parsed.name}" already exists.`);
+      }
+    }
+
     const { data: updated, error } = await admin
       .from("loan_plans")
       .update({

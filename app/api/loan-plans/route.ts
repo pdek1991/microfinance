@@ -11,7 +11,8 @@ export async function GET() {
     const { data, error } = await admin
       .from("loan_plans")
       .select("*")
-      .order("principal_amount", { ascending: false });
+      .order("duration_days", { ascending: true })
+      .order("created_at", { ascending: false });
 
     if (error) throw new Error(`DATABASE_ERROR: ${error.message}`);
     return NextResponse.json({ plans: data ?? [] });
@@ -27,15 +28,48 @@ export async function POST(request: NextRequest) {
     const parsed = createLoanPlanSchema.parse(body);
 
     const admin = createAdminClient();
+    const normalizedCode = parsed.plan_code.trim().toUpperCase();
+    const normalizedName = parsed.name.trim();
+
+    // Check duplicate plan_code
+    const { data: existingCode } = await admin
+      .from("loan_plans")
+      .select("id")
+      .ilike("plan_code", normalizedCode)
+      .maybeSingle();
+
+    if (existingCode) {
+      throw new Error(`DUPLICATE_PLAN_CODE: Plan code "${normalizedCode}" already exists.`);
+    }
+
+    // Check duplicate name
+    const { data: existingName } = await admin
+      .from("loan_plans")
+      .select("id")
+      .ilike("name", normalizedName)
+      .maybeSingle();
+
+    if (existingName) {
+      throw new Error(`DUPLICATE_PLAN_NAME: Plan name "${normalizedName}" already exists.`);
+    }
+
+    const totalRepayment = parsed.total_contractual_repayment;
+    const dailyInstallment =
+      parsed.daily_installment ??
+      Math.round((totalRepayment / parsed.duration_days) * 100) / 100;
+    const principalAmount = parsed.principal_amount ?? 0;
+
     const { data, error } = await admin
       .from("loan_plans")
       .insert({
-        plan_code: parsed.plan_code.toUpperCase(),
-        name: parsed.name,
-        name_mr: parsed.name_mr,
-        principal_amount: parsed.principal_amount,
-        daily_installment: parsed.daily_installment,
+        plan_uid: "", // Trigger assigns alphanumeric ID based on duration_days (e.g. LP45D0001)
+        plan_code: normalizedCode,
+        name: normalizedName,
+        name_mr: parsed.name_mr?.trim() || normalizedName,
         duration_days: parsed.duration_days,
+        principal_amount: principalAmount,
+        daily_installment: dailyInstallment,
+        total_contractual_repayment: totalRepayment,
         is_active: parsed.is_active ?? true,
         created_by: actor.userId,
         updated_by: actor.userId,
@@ -50,6 +84,7 @@ export async function POST(request: NextRequest) {
       entity_id: data.id,
       action: "LOAN_PLAN_CREATED",
       new_value: data,
+      reason: `Created plan ${data.plan_uid} (${data.plan_code})`,
       actor_profile_id: actor.userId,
       actor_role: actor.profile.role,
     });

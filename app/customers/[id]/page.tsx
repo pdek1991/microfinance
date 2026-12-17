@@ -11,7 +11,7 @@ import { Input, Select } from "@/components/ui/input";
 import { StatusBadge } from "@/components/StatusBadge";
 import { formatDateDDMMYYYY, getTodayIST } from "@/lib/calculations/date";
 import { formatINR } from "@/lib/calculations/money";
-import type { Customer, Loan, LoanPlan } from "@/types/database";
+import type { Customer, Loan, LoanPlan, Profile } from "@/types/database";
 import { AlertTriangle, BookOpen, PlusCircle } from "lucide-react";
 
 export default function CustomerProfilePage() {
@@ -21,8 +21,14 @@ export default function CustomerProfilePage() {
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [loans, setLoans] = useState<Loan[]>([]);
   const [plans, setPlans] = useState<LoanPlan[]>([]);
+  const [profile, setProfile] = useState<Profile | null>(null);
   const [selectedPlanId, setSelectedPlanId] = useState("");
+  const [principalAmount, setPrincipalAmount] = useState("");
+  const [dailyAmount, setDailyAmount] = useState("");
+  const [durationDays, setDurationDays] = useState("45");
+  const [totalRepayment, setTotalRepayment] = useState("");
   const [startDate, setStartDate] = useState(getTodayIST());
+  const [historicalReceived, setHistoricalReceived] = useState("0");
   const [notes, setNotes] = useState("");
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -30,9 +36,10 @@ export default function CustomerProfilePage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [custRes, plansRes] = await Promise.all([
+      const [custRes, plansRes, meRes] = await Promise.all([
         fetch(`/api/customers/${id}`),
         fetch("/api/loan-plans"),
+        fetch("/api/auth/me"),
       ]);
       if (custRes.ok) {
         const cData = await custRes.json();
@@ -43,7 +50,18 @@ export default function CustomerProfilePage() {
         const pData = await plansRes.json();
         const activePlans = (pData.plans ?? []).filter((p: LoanPlan) => p.is_active);
         setPlans(activePlans);
-        if (activePlans[0] && !selectedPlanId) setSelectedPlanId(activePlans[0].id);
+        if (activePlans[0] && !selectedPlanId) {
+          const p = activePlans[0];
+          setSelectedPlanId(p.id);
+          setDurationDays(String(p.duration_days));
+          setDailyAmount(String(p.daily_installment));
+          setTotalRepayment(String(p.total_contractual_repayment));
+          if (Number(p.principal_amount) > 0) setPrincipalAmount(String(p.principal_amount));
+        }
+      }
+      if (meRes.ok) {
+        const me = await meRes.json();
+        setProfile(me.profile);
       }
     } finally {
       setLoading(false);
@@ -55,31 +73,52 @@ export default function CustomerProfilePage() {
   }, [loadData]);
 
   const activeLoan = loans.find((l) => l.status === "ACTIVE");
+  const isAdmin = profile?.role === "ADMIN";
+
+  const handlePlanChange = (pid: string) => {
+    setSelectedPlanId(pid);
+    const p = plans.find((x) => x.id === pid);
+    if (p) {
+      setDurationDays(String(p.duration_days));
+      setDailyAmount(String(p.daily_installment));
+      setTotalRepayment(String(p.total_contractual_repayment));
+      if (Number(p.principal_amount) > 0) setPrincipalAmount(String(p.principal_amount));
+    }
+  };
 
   const handleCreateLoan = async (e: React.FormEvent) => {
     e.preventDefault();
     setMessage(null);
+    const selectedPlan = plans.find((p) => p.id === selectedPlanId);
     const res = await fetch("/api/loans", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         customer_id: id,
-        plan_id: selectedPlanId,
+        plan_id: selectedPlanId || null,
+        plan_name: selectedPlan?.name || `${durationDays} Days Plan`,
+        principal_amount: Number(principalAmount),
+        daily_installment: Number(dailyAmount),
+        duration_days: Number.parseInt(durationDays, 10),
+        total_repayment: totalRepayment
+          ? Number(totalRepayment)
+          : Number(dailyAmount) * Number.parseInt(durationDays, 10),
         start_date: startDate,
+        historical_received: Number(historicalReceived || 0),
         notes: notes || null,
       }),
     });
     const data = await res.json();
     if (!res.ok) {
-      setMessage({ type: "err", text: lang === "mr" ? data.message_mr : data.message });
+      setMessage({ type: "err", text: lang === "mr" ? data.message_mr || data.message : data.message });
       return;
     }
     setMessage({
       type: "ok",
       text:
         lang === "mr"
-          ? `नवीन कर्ज ${data.loan.loan_code} आणि दैनिक वेळापत्रक तयार झाले.`
-          : `New loan ${data.loan.loan_code} and daily schedules created.`,
+          ? `नवीन कर्ज ${data.loan.loan_code} (Term #${data.loan.term_number}) तयार झाले.`
+          : `New loan ${data.loan.loan_code} (Term #${data.loan.term_number}) created.`,
     });
     setNotes("");
     loadData();
@@ -90,14 +129,16 @@ export default function CustomerProfilePage() {
       {loading || !customer ? (
         <p className="text-sm text-slate-500">{t.common.loading}</p>
       ) : (
-        <div className="space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="font-mono text-xs font-semibold text-primary">{customer.customer_code}</p>
               <h1 className="text-2xl font-bold text-slate-900">{customer.full_name}</h1>
-              <p className="text-sm text-slate-600">
-                {customer.mobile_number} • {customer.address}
-              </p>
+              {(customer.mobile_number || customer.address) && (
+                <p className="text-sm text-slate-600">
+                  {[customer.mobile_number, customer.address].filter(Boolean).join(" • ")}
+                </p>
+              )}
             </div>
             <StatusBadge status={customer.status} />
           </div>
@@ -114,81 +155,118 @@ export default function CustomerProfilePage() {
             </div>
           )}
 
-          {/* Create New Loan Card (Strict One-Active-Loan Enforcement) */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <PlusCircle className="h-4 w-4 text-primary" />
-                {t.customers.newLoan}
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              {activeLoan ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-                  <div className="flex items-start gap-2.5">
-                    <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
-                    <div>
-                      <p className="font-semibold">{t.customers.activeLoanBlock}</p>
-                      <p className="mt-1 text-xs">
-                        {t.loans.loanId}: <strong>{activeLoan.loan_code}</strong> |{" "}
-                        {t.loans.remainingContractualRepayment}:{" "}
-                        <strong>{formatINR(activeLoan.remaining_contractual_repayment)}</strong>
-                      </p>
+          {isAdmin && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <PlusCircle className="h-4 w-4 text-primary" />
+                  {t.customers.newLoan}
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                {activeLoan ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+                      <div>
+                        <p className="font-semibold">{t.customers.activeLoanBlock}</p>
+                        <p className="mt-1 text-xs">
+                          {t.loans.loanId}: <strong>{activeLoan.loan_code}</strong> |{" "}
+                          {t.loans.remainingContractualRepayment}:{" "}
+                          <strong>{formatINR(activeLoan.remaining_contractual_repayment)}</strong>
+                        </p>
+                      </div>
                     </div>
+                    <Link href={`/loans?customerId=${customer.id}&loanId=${activeLoan.id}`}>
+                      <Button size="sm">{t.common.viewLedger}</Button>
+                    </Link>
                   </div>
-                  <Link href={`/loans/${activeLoan.id}/ledger`}>
-                    <Button size="sm">{t.common.viewLedger}</Button>
-                  </Link>
-                </div>
-              ) : (
-                <form onSubmit={handleCreateLoan} className="grid gap-4 md:grid-cols-4">
-                  <div className="md:col-span-2">
-                    <label className="mb-1 block text-xs font-medium">{t.loans.plan}</label>
-                    <Select
-                      value={selectedPlanId}
-                      onChange={(e) => setSelectedPlanId(e.target.value)}
-                      required
-                    >
-                      {plans.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {lang === "mr" ? p.name_mr : p.name} ({formatINR(p.total_contractual_repayment)})
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">{t.loans.startDate}</label>
-                    <Input
-                      type="date"
-                      required
-                      value={startDate}
-                      onChange={(e) => setStartDate(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">{t.common.notes}</label>
-                    <Input value={notes} onChange={(e) => setNotes(e.target.value)} />
-                  </div>
-                  <div className="md:col-span-4">
-                    <Button type="submit">{t.loans.createLoan}</Button>
-                  </div>
-                </form>
-              )}
-            </CardContent>
-          </Card>
+                ) : (
+                  <form onSubmit={handleCreateLoan} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium">{t.loans.plan}</label>
+                      <Select value={selectedPlanId} onChange={(e) => handlePlanChange(e.target.value)}>
+                        <option value="">-- Custom --</option>
+                        {plans.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.plan_uid} — {p.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium">{t.loans.originalPrincipal} (₹) *</label>
+                      <Input
+                        type="number"
+                        min="1"
+                        step="0.01"
+                        required
+                        value={principalAmount}
+                        onChange={(e) => setPrincipalAmount(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium">{t.loans.dailyInstallment} (₹) *</label>
+                      <Input
+                        type="number"
+                        min="1"
+                        step="0.01"
+                        required
+                        value={dailyAmount}
+                        onChange={(e) => setDailyAmount(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium">{t.loans.durationDays} *</label>
+                      <Input
+                        type="number"
+                        min="1"
+                        required
+                        value={durationDays}
+                        onChange={(e) => setDurationDays(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium">{t.loans.startDate} *</label>
+                      <Input
+                        type="date"
+                        required
+                        value={startDate}
+                        onChange={(e) => setStartDate(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium">{t.customers.historicalDataLabel}</label>
+                      <Input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={historicalReceived}
+                        onChange={(e) => setHistoricalReceived(e.target.value)}
+                      />
+                    </div>
+                    <div className="sm:col-span-2 lg:col-span-3">
+                      <Button type="submit">{t.loans.createLoan}</Button>
+                    </div>
+                  </form>
+                )}
+              </CardContent>
+            </Card>
+          )}
 
-          {/* Complete Loan History */}
+          {/* Loan Terms History */}
           <Card>
             <CardHeader>
-              <CardTitle>{t.customers.loanHistory}</CardTitle>
+              <CardTitle className="text-base">{t.customers.loanHistory}</CardTitle>
             </CardHeader>
             <CardContent className="overflow-x-auto p-0">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b bg-slate-50 text-xs font-semibold text-slate-600">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b bg-slate-50 font-semibold text-slate-600">
                   <tr>
+                    <th className="px-4 py-3">{t.loans.selectTerm}</th>
                     <th className="px-4 py-3">{t.loans.loanId}</th>
-                    <th className="px-4 py-3">{t.loans.plan}</th>
                     <th className="px-4 py-3">{t.loans.startDate}</th>
+                    <th className="px-4 py-3">{t.loans.expectedEndDate}</th>
                     <th className="px-4 py-3">{t.loans.originalPrincipal}</th>
                     <th className="px-4 py-3">{t.loans.totalContractualRepayment}</th>
                     <th className="px-4 py-3">{t.loans.totalActualReceived}</th>
@@ -200,21 +278,20 @@ export default function CustomerProfilePage() {
                 <tbody className="divide-y">
                   {loans.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="px-4 py-6 text-center text-slate-500">
+                      <td colSpan={10} className="px-4 py-6 text-center text-slate-500">
                         {t.common.noData}
                       </td>
                     </tr>
                   ) : (
                     loans.map((loan) => (
                       <tr key={loan.id} className="hover:bg-slate-50">
-                        <td className="px-4 py-3 font-mono text-xs font-semibold text-primary">
-                          {loan.loan_code}
-                        </td>
-                        <td className="px-4 py-3 text-xs">{loan.plan_name_snapshot}</td>
-                        <td className="px-4 py-3 text-xs">{formatDateDDMMYYYY(loan.start_date)}</td>
+                        <td className="px-4 py-3 font-semibold">Term #{loan.term_number ?? 1}</td>
+                        <td className="px-4 py-3 font-mono font-semibold text-primary">{loan.loan_code}</td>
+                        <td className="px-4 py-3">{formatDateDDMMYYYY(loan.start_date)}</td>
+                        <td className="px-4 py-3">{formatDateDDMMYYYY(loan.expected_end_date)}</td>
                         <td className="px-4 py-3 font-medium">{formatINR(loan.principal_amount)}</td>
                         <td className="px-4 py-3">{formatINR(loan.total_contractual_repayment)}</td>
-                        <td className="px-4 py-3 text-emerald-700 font-medium">
+                        <td className="px-4 py-3 font-medium text-emerald-700">
                           {formatINR(loan.total_actual_received)}
                         </td>
                         <td className="px-4 py-3 font-semibold text-amber-800">
@@ -224,7 +301,7 @@ export default function CustomerProfilePage() {
                           <StatusBadge status={loan.status} />
                         </td>
                         <td className="px-4 py-3">
-                          <Link href={`/loans/${loan.id}/ledger`}>
+                          <Link href={`/loans?customerId=${customer.id}&loanId=${loan.id}`}>
                             <Button size="sm" variant="outline" className="gap-1">
                               <BookOpen className="h-3.5 w-3.5" />
                               {t.common.viewLedger}

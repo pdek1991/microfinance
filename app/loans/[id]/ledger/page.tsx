@@ -54,7 +54,6 @@ export default function LoanLedgerPage() {
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err" | "warn"; text: string } | null>(null);
 
-  // Payment form state
   const [payDate, setPayDate] = useState(getTodayIST());
   const [payAmount, setPayAmount] = useState("");
   const [payMode, setPayMode] = useState<"CASH" | "UPI" | "BANK_TRANSFER" | "OTHER">("CASH");
@@ -62,7 +61,6 @@ export default function LoanLedgerPage() {
   const [isAdditional, setIsAdditional] = useState(false);
   const [additionalReason, setAdditionalReason] = useState("");
 
-  // Preclose form state
   const [showPreclose, setShowPreclose] = useState(false);
   const [closureType, setClosureType] = useState<"PRECLOSURE" | "FULL_COMPLETION">("PRECLOSURE");
   const [closureDate, setClosureDate] = useState(getTodayIST());
@@ -72,16 +70,13 @@ export default function LoanLedgerPage() {
   const [closureRef, setClosureRef] = useState("");
   const [closureRemarks, setClosureRemarks] = useState("");
 
-  // Renew form state
   const [showRenew, setShowRenew] = useState(false);
   const [renewPlanId, setRenewPlanId] = useState("");
   const [renewDate, setRenewDate] = useState(getTodayIST());
   const [renewNotes, setRenewNotes] = useState("");
 
-  // Reverse state
   const [reverseReason, setReverseReason] = useState("");
 
-  // Admin Override state
   const [showOverride, setShowOverride] = useState(false);
   const [overrideSchedId, setOverrideSchedId] = useState("");
   const [overrideField, setOverrideField] = useState<"scheduled_date" | "expected_amount" | "notes">("expected_amount");
@@ -281,14 +276,11 @@ export default function LoanLedgerPage() {
 
   const customer = loan.customers;
   const isAdmin = profile?.role === "ADMIN";
-  const canWrite = profile?.role === "ADMIN" || profile?.role === "STAFF";
-
   let cumulative = 0;
 
   return (
     <AppShell>
       <div className="space-y-6">
-        {/* Action Bar (hidden on print) */}
         <div className="no-print flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-xl font-bold text-slate-900">
@@ -307,14 +299,12 @@ export default function LoanLedgerPage() {
                 {t.common.downloadPdf}
               </Button>
             </a>
-            {canWrite && (
-              <a href={`/api/reports/csv?type=customer_ledger&loanId=${loan.id}`}>
-                <Button size="sm" variant="outline" className="gap-1.5">
-                  <FileSpreadsheet className="h-4 w-4" />
-                  {t.common.exportCsv}
-                </Button>
-              </a>
-            )}
+            <a href={`/api/reports/csv?type=customer_ledger&loanId=${loan.id}`}>
+              <Button size="sm" variant="outline" className="gap-1.5">
+                <FileSpreadsheet className="h-4 w-4" />
+                {t.common.exportCsv}
+              </Button>
+            </a>
             {isAdmin && loan.status === "ACTIVE" && (
               <Button
                 size="sm"
@@ -365,7 +355,6 @@ export default function LoanLedgerPage() {
           </div>
         )}
 
-        {/* Printable Notebook Header */}
         <Card className="border-2 border-slate-300">
           <CardHeader className="border-b bg-slate-50 pb-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -383,12 +372,12 @@ export default function LoanLedgerPage() {
                 {customer?.full_name ?? "-"}
               </Link>
               <p className="font-mono text-slate-600">
-                {customer?.customer_code} | {customer?.mobile_number}
+                {customer?.customer_code} {customer?.mobile_number ? `| ${customer.mobile_number}` : ""}
               </p>
             </div>
             <div>
               <p className="text-slate-500">{t.loans.loanId} / {t.loans.startDate}</p>
-              <p className="font-mono text-sm font-bold">{loan.loan_code}</p>
+              <p className="font-mono text-sm font-bold">{loan.loan_code} (T{loan.term_number ?? 1})</p>
               <p className="text-slate-600">
                 {formatDateDDMMYYYY(loan.start_date)} → {formatDateDDMMYYYY(loan.expected_end_date)}
               </p>
@@ -413,8 +402,7 @@ export default function LoanLedgerPage() {
           </CardContent>
         </Card>
 
-        {/* Record Payment Form (Web) */}
-        {canWrite && loan.status === "ACTIVE" && (
+        {isAdmin && loan.status === "ACTIVE" && (
           <Card className="no-print">
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
@@ -453,27 +441,25 @@ export default function LoanLedgerPage() {
                   <Input value={payNotes} onChange={(e) => setPayNotes(e.target.value)} />
                 </div>
 
-                {isAdmin && (
-                  <div className="md:col-span-5 flex flex-wrap items-center gap-4 rounded-md bg-slate-50 p-3 text-xs">
-                    <label className="flex items-center gap-2 font-medium">
-                      <input
-                        type="checkbox"
-                        checked={isAdditional}
-                        onChange={(e) => setIsAdditional(e.target.checked)}
-                      />
-                      {t.loans.additionalSameDay}
-                    </label>
-                    {isAdditional && (
-                      <Input
-                        required
-                        value={additionalReason}
-                        onChange={(e) => setAdditionalReason(e.target.value)}
-                        placeholder={t.loans.additionalReason}
-                        className="max-w-md"
-                      />
-                    )}
-                  </div>
-                )}
+                <div className="md:col-span-5 flex flex-wrap items-center gap-4 rounded-md bg-slate-50 p-3 text-xs">
+                  <label className="flex items-center gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={isAdditional}
+                      onChange={(e) => setIsAdditional(e.target.checked)}
+                    />
+                    {t.loans.additionalSameDay}
+                  </label>
+                  {isAdditional && (
+                    <Input
+                      required
+                      value={additionalReason}
+                      onChange={(e) => setAdditionalReason(e.target.value)}
+                      placeholder={t.loans.additionalReason}
+                      className="max-w-md"
+                    />
+                  )}
+                </div>
 
                 <div className="md:col-span-5">
                   <Button type="submit" variant="success">
@@ -485,7 +471,6 @@ export default function LoanLedgerPage() {
           </Card>
         )}
 
-        {/* Preclose / Close Panel */}
         {isAdmin && showPreclose && loan.status === "ACTIVE" && (
           <Card className="no-print border-amber-300">
             <CardHeader>
@@ -499,8 +484,8 @@ export default function LoanLedgerPage() {
                     value={closureType}
                     onChange={(e) => setClosureType(e.target.value as "PRECLOSURE" | "FULL_COMPLETION")}
                   >
-                    <option value="PRECLOSURE">PRECLOSURE (मुदतपूर्व बंद)</option>
-                    <option value="FULL_COMPLETION">FULL_COMPLETION (पूर्ण बंद)</option>
+                    <option value="PRECLOSURE">PRECLOSURE</option>
+                    <option value="FULL_COMPLETION">FULL_COMPLETION</option>
                   </Select>
                 </div>
                 <div>
@@ -552,7 +537,6 @@ export default function LoanLedgerPage() {
           </Card>
         )}
 
-        {/* Renew Loan Panel */}
         {isAdmin && showRenew && (
           <Card className="no-print border-primary/40">
             <CardHeader>
@@ -578,13 +562,6 @@ export default function LoanLedgerPage() {
                   <label className="mb-1 block text-xs font-medium">{t.common.notes}</label>
                   <Input value={renewNotes} onChange={(e) => setRenewNotes(e.target.value)} />
                 </div>
-                {loan.status === "ACTIVE" && (
-                  <div className="md:col-span-3 text-xs text-amber-800">
-                    {lang === "mr"
-                      ? `सक्रिय कर्ज नूतनीकरणापूर्वी उर्वरित रक्कम (${formatINR(loan.remaining_contractual_repayment)}) सेटल केली जाईल.`
-                      : `Active loan outstanding (${formatINR(loan.remaining_contractual_repayment)}) will be settled atomically before issuing the new loan.`}
-                  </div>
-                )}
                 <div className="md:col-span-3">
                   <Button type="submit">{t.loans.renewLoan}</Button>
                 </div>
@@ -593,7 +570,6 @@ export default function LoanLedgerPage() {
           </Card>
         )}
 
-        {/* Admin Override Panel */}
         {isAdmin && showOverride && (
           <Card className="no-print border-rose-300">
             <CardHeader>
@@ -642,7 +618,6 @@ export default function LoanLedgerPage() {
           </Card>
         )}
 
-        {/* 11-Column Notebook-Style Ledger Table */}
         <Card>
           <CardContent className="overflow-x-auto p-0">
             <table className="notebook-ledger-table w-full border-collapse text-left text-xs">
@@ -695,7 +670,6 @@ export default function LoanLedgerPage() {
           </CardContent>
         </Card>
 
-        {/* Immutable Transaction History + Reversals */}
         <Card className="no-print">
           <CardHeader>
             <CardTitle>
@@ -760,7 +734,6 @@ export default function LoanLedgerPage() {
           </CardContent>
         </Card>
 
-        {/* Closure History */}
         {closures.length > 0 && (
           <Card>
             <CardHeader>

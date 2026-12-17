@@ -16,17 +16,28 @@ export const nonNegativeAmountSchema = z
 
 export const createCustomerSchema = z.object({
   full_name: z.string().trim().min(2).max(150),
-  mobile_number: z.string().trim().min(10).max(20),
-  address: z.string().trim().min(2).max(300),
+  mobile_number: z.string().trim().max(20).optional().default(""),
+  address: z.string().trim().max(300).optional().default(""),
   registration_date: isoDateSchema.optional(),
   reference_id: z.string().trim().max(100).optional().nullable(),
   notes: z.string().trim().max(1000).optional().nullable(),
+  // Optional inline loan creation (including historical data onboarding)
+  create_loan: z.boolean().optional().default(false),
+  allow_existing_closed_customer: z.boolean().optional().default(false),
+  plan_id: z.string().uuid().optional().nullable(),
+  plan_name: z.string().trim().max(150).optional().nullable(),
+  principal_amount: positiveAmountSchema.optional(),
+  daily_installment: positiveAmountSchema.optional(),
+  duration_days: z.number().int().positive().max(3650).optional(),
+  total_repayment: positiveAmountSchema.optional(),
+  start_date: isoDateSchema.optional(),
+  historical_received: nonNegativeAmountSchema.optional().default(0),
 });
 
 export const updateCustomerSchema = z.object({
   full_name: z.string().trim().min(2).max(150).optional(),
-  mobile_number: z.string().trim().min(10).max(20).optional(),
-  address: z.string().trim().min(2).max(300).optional(),
+  mobile_number: z.string().trim().max(20).optional(),
+  address: z.string().trim().max(300).optional(),
   reference_id: z.string().trim().max(100).optional().nullable(),
   notes: z.string().trim().max(1000).optional().nullable(),
   status: z.enum(["ACTIVE", "ARCHIVED"]).optional(),
@@ -35,26 +46,57 @@ export const updateCustomerSchema = z.object({
 export const createLoanPlanSchema = z.object({
   plan_code: z.string().trim().min(2).max(40),
   name: z.string().trim().min(2).max(150),
-  name_mr: z.string().trim().min(2).max(150),
-  principal_amount: positiveAmountSchema,
-  daily_installment: positiveAmountSchema,
+  name_mr: z.string().trim().max(150).optional(),
   duration_days: z.number().int().positive().max(3650),
+  total_contractual_repayment: positiveAmountSchema,
+  principal_amount: nonNegativeAmountSchema.optional(),
+  daily_installment: positiveAmountSchema.optional(),
   is_active: z.boolean().optional(),
 });
 
 export const updateLoanPlanSchema = z.object({
   name: z.string().trim().min(2).max(150).optional(),
-  name_mr: z.string().trim().min(2).max(150).optional(),
-  principal_amount: positiveAmountSchema.optional(),
+  name_mr: z.string().trim().max(150).optional(),
+  principal_amount: nonNegativeAmountSchema.optional(),
   daily_installment: positiveAmountSchema.optional(),
   duration_days: z.number().int().positive().max(3650).optional(),
+  total_contractual_repayment: positiveAmountSchema.optional(),
   is_active: z.boolean().optional(),
 });
 
 export const createLoanSchema = z.object({
   customer_id: z.string().uuid(),
-  plan_id: z.string().uuid(),
+  plan_id: z.string().uuid().optional().nullable(),
+  plan_name: z.string().trim().max(150).optional().nullable(),
+  principal_amount: positiveAmountSchema.optional(),
+  daily_installment: positiveAmountSchema.optional(),
+  duration_days: z.number().int().positive().max(3650).optional(),
+  total_repayment: positiveAmountSchema.optional(),
   start_date: isoDateSchema,
+  historical_received: nonNegativeAmountSchema.optional().default(0),
+  notes: z.string().trim().max(500).optional().nullable(),
+});
+
+export const upsertDailyEntrySchema = z.object({
+  loan_id: z.string().uuid(),
+  collection_date: isoDateSchema,
+  amount: nonNegativeAmountSchema,
+  payment_mode: z.enum(["CASH", "UPI", "BANK_TRANSFER", "OTHER"]).default("CASH"),
+  is_auto: z.boolean().optional().default(false),
+  notes: z.string().trim().max(500).optional().nullable(),
+});
+
+export const approveDailyCollectionSchema = z.object({
+  collection_date: isoDateSchema,
+  entries: z.array(
+    z.object({
+      loan_id: z.string().uuid(),
+      amount: nonNegativeAmountSchema,
+      payment_mode: z.enum(["CASH", "UPI", "BANK_TRANSFER", "OTHER"]).optional().default("CASH"),
+      is_auto: z.boolean().optional().default(false),
+      notes: z.string().trim().max(500).optional().nullable(),
+    })
+  ),
   notes: z.string().trim().max(500).optional().nullable(),
 });
 
@@ -64,7 +106,7 @@ export const postPaymentSchema = z.object({
   amount: positiveAmountSchema,
   payment_mode: z.enum(["CASH", "UPI", "BANK_TRANSFER", "OTHER"]).default("CASH"),
   payment_channel: z
-    .enum(["WEB", "TELEGRAM", "CLOSURE", "HISTORICAL_CORRECTION"])
+    .enum(["WEB", "AUTO_DAILY", "CLOSURE", "HISTORICAL_OPENING", "HISTORICAL_CORRECTION"])
     .default("WEB"),
   idempotency_key: z.string().trim().min(4).max(150).optional(),
   is_additional_payment: z.boolean().default(false),
@@ -115,32 +157,4 @@ export const adminOverrideSchema = z.object({
   field_name: z.enum(["scheduled_date", "expected_amount", "notes", "daily_installment"]),
   new_value: z.union([z.string(), z.number()]),
   reason: z.string().trim().min(3).max(500),
-});
-
-export const updateUserRoleSchema = z.object({
-  profile_id: z.string().uuid(),
-  role: z.enum(["ADMIN", "STAFF", "GUEST"]),
-  is_active: z.boolean(),
-});
-
-export const telegramActionSchema = z.object({
-  action: z.enum([
-    "CONFIRM_BATCH",
-    "CANCEL_BATCH",
-    "APPROVE_ENTRY",
-    "REJECT_ENTRY",
-    "ADD_GROUP",
-    "ADD_USER",
-    "UPDATE_USER",
-  ]),
-  batch_id: z.string().uuid().optional(),
-  entry_id: z.string().uuid().optional(),
-  reason: z.string().trim().max(500).optional(),
-  telegram_group_id: z.number().int().optional(),
-  group_title: z.string().trim().max(200).optional(),
-  telegram_user_id: z.number().int().optional(),
-  telegram_username: z.string().trim().max(100).optional().nullable(),
-  full_name: z.string().trim().max(150).optional(),
-  telegram_role: z.enum(["TELEGRAM_ADMIN", "TELEGRAM_COLLECTOR", "TELEGRAM_VIEWER"]).optional(),
-  is_active: z.boolean().optional(),
 });

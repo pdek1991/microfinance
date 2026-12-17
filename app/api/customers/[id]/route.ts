@@ -26,6 +26,7 @@ export async function GET(
       .from("loans")
       .select("*")
       .eq("customer_id", id)
+      .order("term_number", { ascending: false })
       .order("created_at", { ascending: false });
 
     const { data: closures } = await admin
@@ -56,7 +57,7 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const actor = await requireRole(["ADMIN", "STAFF"]);
+    const actor = await requireRole(["ADMIN"]);
     const { id } = await context.params;
     const body = await request.json();
     const parsed = updateCustomerSchema.parse(body);
@@ -70,10 +71,28 @@ export async function PATCH(
 
     if (!existing) throw new Error("CUSTOMER_NOT_FOUND: Customer not found");
 
+    if (
+      parsed.full_name &&
+      parsed.full_name.trim().toLowerCase() !== existing.full_name.trim().toLowerCase()
+    ) {
+      const { data: dup } = await admin
+        .from("customers")
+        .select("id")
+        .ilike("full_name", parsed.full_name.trim())
+        .neq("id", id)
+        .maybeSingle();
+      if (dup) {
+        throw new Error(
+          `DUPLICATE_CUSTOMER_NAME: Customer "${parsed.full_name.trim()}" already exists.`
+        );
+      }
+    }
+
     const { data: updated, error } = await admin
       .from("customers")
       .update({
         ...parsed,
+        full_name: parsed.full_name ? parsed.full_name.trim() : undefined,
         updated_by: actor.userId,
       })
       .eq("id", id)

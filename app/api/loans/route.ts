@@ -15,7 +15,8 @@ export async function GET(request: NextRequest) {
 
     let query = admin
       .from("loans")
-      .select("*, customers(id, customer_code, full_name, mobile_number)")
+      .select("*, customers(id, customer_code, full_name, mobile_number, address)")
+      .order("term_number", { ascending: false })
       .order("created_at", { ascending: false });
 
     if (status !== "ALL") query = query.eq("status", status);
@@ -31,9 +32,15 @@ export async function GET(request: NextRequest) {
         const cust = Array.isArray(l.customers) ? l.customers[0] : l.customers;
         return (
           l.loan_code.toLowerCase().includes(lower) ||
+          (l.plan_name_snapshot ?? "").toLowerCase().includes(lower) ||
+          (l.status ?? "").toLowerCase().includes(lower) ||
+          String(l.principal_amount).includes(q) ||
+          String(l.daily_installment).includes(q) ||
+          String(l.duration_days).includes(q) ||
           (cust?.full_name ?? "").toLowerCase().includes(lower) ||
           (cust?.customer_code ?? "").toLowerCase().includes(lower) ||
-          (cust?.mobile_number ?? "").includes(q)
+          (cust?.mobile_number ?? "").toLowerCase().includes(lower) ||
+          (cust?.address ?? "").toLowerCase().includes(lower)
         );
       });
     }
@@ -46,17 +53,23 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const actor = await requireRole(["ADMIN", "STAFF"]);
+    const actor = await requireRole(["ADMIN"]);
     const body = await request.json();
     const parsed = createLoanSchema.parse(body);
 
     const admin = createAdminClient();
     const { data, error } = await admin.rpc("create_loan_with_schedule", {
       p_customer_id: parsed.customer_id,
-      p_plan_id: parsed.plan_id,
+      p_plan_id: parsed.plan_id ?? null,
       p_start_date: parsed.start_date,
       p_notes: parsed.notes ?? null,
       p_actor_id: actor.userId,
+      p_principal_amount: parsed.principal_amount ?? null,
+      p_daily_installment: parsed.daily_installment ?? null,
+      p_duration_days: parsed.duration_days ?? null,
+      p_total_repayment: parsed.total_repayment ?? null,
+      p_plan_name: parsed.plan_name ?? null,
+      p_historical_received: parsed.historical_received ?? 0,
     });
 
     if (error) {

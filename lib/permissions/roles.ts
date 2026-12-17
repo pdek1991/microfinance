@@ -1,5 +1,7 @@
+import { cookies } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth/session";
 import type { Profile, UserRole } from "@/types/database";
 import { mr } from "@/lib/i18n/mr";
 import { en } from "@/lib/i18n/en";
@@ -32,17 +34,38 @@ export function getBilingualError(code: string): { en: string; mr: string } {
 
 /**
  * Ensures current request has an authenticated active user profile.
- * Also handles secure first-admin bootstrap if ADMIN_BOOTSTRAP_EMAIL matches
- * and no ADMIN exists yet.
+ * Supports both Supabase Auth session and signed mf_session cookie.
  */
 export async function requireAuthenticatedActor(): Promise<AuthenticatedActor> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
+  let resolvedUserId: string | null = null;
+  let resolvedEmail = "";
+  let resolvedFullName: string | undefined;
 
-  if (authError || !user) {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (user) {
+      resolvedUserId = user.id;
+      resolvedEmail = user.email ?? "";
+      resolvedFullName = user.user_metadata?.full_name as string | undefined;
+    }
+  } catch {
+    // Fallback to signed session cookie below
+  }
+
+  if (!resolvedUserId) {
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const session = await verifySessionToken(token);
+    if (session) {
+      resolvedUserId = session.userId;
+      resolvedEmail = session.email;
+    }
+  }
+
+  if (!resolvedUserId) {
     throw new AuthorizationError(
       "UNAUTHENTICATED",
       "Authentication required.",
@@ -55,34 +78,19 @@ export async function requireAuthenticatedActor(): Promise<AuthenticatedActor> {
   let { data: profile } = await admin
     .from("profiles")
     .select("*")
-    .eq("id", user.id)
+    .eq("id", resolvedUserId)
     .maybeSingle();
 
   if (!profile) {
-    // Check if zero active admins exist for first-admin bootstrap
-    const { count: adminCount } = await admin
-      .from("profiles")
-      .select("id", { count: "exact", head: true })
-      .eq("role", "ADMIN")
-      .eq("is_active", true);
-
-    const bootstrapEmail = process.env.ADMIN_BOOTSTRAP_EMAIL?.trim().toLowerCase();
-    const userEmail = (user.email ?? "").toLowerCase();
-    const assignedRole: UserRole =
-      (adminCount ?? 0) === 0 && (!bootstrapEmail || bootstrapEmail === userEmail)
-        ? "ADMIN"
-        : "GUEST";
-
+    const userEmail = resolvedEmail.toLowerCase();
     const { data: created, error: insertErr } = await admin
       .from("profiles")
       .insert({
-        id: user.id,
-        full_name:
-          (user.user_metadata?.full_name as string | undefined) ||
-          userEmail.split("@")[0] ||
-          "Operator",
-        email: user.email ?? "",
-        role: assignedRole,
+        id: resolvedUserId,
+        username: userEmail.split("@")[0] || "viewer",
+        full_name: resolvedFullName || userEmail.split("@")[0] || "Viewer",
+        email: resolvedEmail,
+        role: "GUEST",
         is_active: true,
       })
       .select("*")
@@ -109,8 +117,8 @@ export async function requireAuthenticatedActor(): Promise<AuthenticatedActor> {
   }
 
   return {
-    userId: user.id,
-    email: user.email ?? profile.email,
+    userId: resolvedUserId,
+    email: resolvedEmail || profile.email,
     profile: profile as Profile,
   };
 }
@@ -120,16 +128,19 @@ export async function requireRole(allowedRoles: UserRole[]): Promise<Authenticat
   if (!allowedRoles.includes(actor.profile.role)) {
     throw new AuthorizationError(
       "FORBIDDEN",
-      `Role ${actor.profile.role} is not permitted to perform this action.`,
-      "या कृतीसाठी तुमच्या खात्याला आवश्यक अधिकार नाहीत.",
+      `Only Admin can add or edit records. Your account (${actor.profile.role}) is read-only.`,
+      "केवळ प्रशासक (Admin) नोंदी जोडू किंवा बदलू शकतात. तुमचे खाते फक्त वाचनासाठी आहे.",
       403
     );
   }
   return actor;
 }
 
+/**
+ * Only ADMIN can add, edit, or approve financial data. All other roles are read-only.
+ */
 export function canWriteFinancialData(role: UserRole): boolean {
-  return role === "ADMIN" || role === "STAFF";
+  return role === "ADMIN";
 }
 
 export function isAdminRole(role: UserRole): boolean {
