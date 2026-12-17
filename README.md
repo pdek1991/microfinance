@@ -3,7 +3,7 @@
 
 A production-ready, auditable digital replacement for handwritten microfinance loan and daily collection registers built with **Next.js App Router (TypeScript)**, **Tailwind CSS**, **Supabase PostgreSQL (Auth + RLS + Atomic RPCs)**, **Telegram Bot Webhook**, and **Server-Side Marathi A4 PDF / CSV Reports**, defaulting to **Marathi (`मराठी`)** with a **top-right `मराठी | English` switcher tab**.
 
----
+----
 
 ## 1. Key Features
 
