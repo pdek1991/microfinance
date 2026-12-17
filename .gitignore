@@ -5,7 +5,8 @@ node_modules/
 
 # Environment variables (keep .env.example in git)
 .env*
-!.env.example
+#!.env.example
+.env.example
 
 # Next.js / Build outputs
 .next/
