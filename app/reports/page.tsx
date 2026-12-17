@@ -43,6 +43,9 @@ export default function ReportsPage() {
         setTgConfigured(Boolean(data.configured));
         setTgSource(data.source ?? "NOT_CONFIGURED");
         setTgLogs(data.logs ?? []);
+        if (data.chatId) {
+          setChatIdInput((prev) => prev || data.chatId);
+        }
       }
     } catch {
       // ignore

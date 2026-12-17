@@ -88,8 +88,8 @@ export async function resolveTelegramConfig(
     }
   }
 
-  const botToken = envToken || dbToken;
-  const chatId = envChatId || dbChatId;
+  const botToken = dbToken || envToken;
+  const chatId = dbChatId || envChatId;
 
   if (botToken && chatId) {
     return {
@@ -97,7 +97,12 @@ export async function resolveTelegramConfig(
       botToken,
       chatId,
       sendOnApproval,
-      source: envToken && envChatId ? "ENV" : (rpcSource as TelegramConfigResolution["source"]) || "DB_SETTINGS",
+      source:
+        dbToken && dbChatId
+          ? (rpcSource as TelegramConfigResolution["source"]) || "DB_SETTINGS"
+          : envToken && envChatId
+          ? "ENV"
+          : (rpcSource as TelegramConfigResolution["source"]) || "DB_SETTINGS",
     };
   }
 
@@ -187,9 +192,11 @@ export async function sendDailyPdfReportToTelegram(
     `📌 Status: <b>${reportData.approvalStatus ?? "APPROVED"}</b>`,
   ].join("\n");
 
-  try {
+  let targetChatId = cfg.chatId;
+
+  const postDocument = async (chatIdToUse: string) => {
     const form = new FormData();
-    form.append("chat_id", cfg.chatId);
+    form.append("chat_id", chatIdToUse);
     form.append(
       "document",
       new Blob([new Uint8Array(pdfBuffer)], { type: "application/pdf" }),
@@ -198,15 +205,48 @@ export async function sendDailyPdfReportToTelegram(
     form.append("caption", caption);
     form.append("parse_mode", "HTML");
 
-    const tgRes = await fetch(`https://api.telegram.org/bot${cfg.botToken}/sendDocument`, {
+    const res = await fetch(`https://api.telegram.org/bot${cfg.botToken}/sendDocument`, {
       method: "POST",
       body: form,
     });
-    const tgJson = (await tgRes.json().catch(() => ({}))) as {
+    const json = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       description?: string;
+      parameters?: { migrate_to_chat_id?: number };
       result?: { message_id?: number };
     };
+    return { res, json };
+  };
+
+  try {
+    let { res: tgRes, json: tgJson } = await postDocument(targetChatId);
+
+    // Handle Telegram group -> supergroup upgrade automatically using migrate_to_chat_id
+    if ((!tgRes.ok || !tgJson.ok) && tgJson.parameters?.migrate_to_chat_id) {
+      targetChatId = String(tgJson.parameters.migrate_to_chat_id);
+      try {
+        const { data: existingSettings } = await admin
+          .from("telegram_bot_settings")
+          .select("bot_token, send_on_approval, is_active")
+          .eq("setting_key", "default")
+          .maybeSingle();
+
+        await admin.from("telegram_bot_settings").upsert(
+          {
+            setting_key: "default",
+            bot_token: existingSettings?.bot_token ?? cfg.botToken,
+            chat_id: targetChatId,
+            send_on_approval: existingSettings?.send_on_approval ?? true,
+            is_active: existingSettings?.is_active ?? true,
+            updated_by: params.actorId ?? null,
+          },
+          { onConflict: "setting_key" }
+        );
+      } catch {
+        // Ignore if table not created yet; retry still proceeds with migrated chat ID
+      }
+      ({ res: tgRes, json: tgJson } = await postDocument(targetChatId));
+    }
 
     if (!tgRes.ok || !tgJson.ok) {
       const errMsg = tgJson.description || `HTTP ${tgRes.status}`;
@@ -215,7 +255,7 @@ export async function sendDailyPdfReportToTelegram(
           collection_date: params.toISO,
           approval_id: params.approvalId ?? null,
           notification_type: notificationType,
-          chat_id: cfg.chatId,
+          chat_id: targetChatId,
           file_name: fileName,
           caption,
           delivery_status: "FAILED",
@@ -229,7 +269,7 @@ export async function sendDailyPdfReportToTelegram(
       await admin.from("audit_logs").insert({
         entity_type: "TELEGRAM_NOTIFICATION",
         action: "TELEGRAM_PDF_FAILED",
-        new_value: { file_name: fileName, error: errMsg, chat_id: cfg.chatId },
+        new_value: { file_name: fileName, error: errMsg, chat_id: targetChatId },
         reason: errMsg,
         actor_profile_id: params.actorId ?? null,
       });
@@ -246,7 +286,7 @@ export async function sendDailyPdfReportToTelegram(
         collection_date: params.toISO,
         approval_id: params.approvalId ?? null,
         notification_type: notificationType,
-        chat_id: cfg.chatId,
+        chat_id: targetChatId,
         file_name: fileName,
         caption,
         delivery_status: "SENT",
@@ -261,14 +301,14 @@ export async function sendDailyPdfReportToTelegram(
     await admin.from("audit_logs").insert({
       entity_type: "TELEGRAM_NOTIFICATION",
       action: "TELEGRAM_PDF_SENT",
-      new_value: { file_name: fileName, message_id: messageId, chat_id: cfg.chatId },
+      new_value: { file_name: fileName, message_id: messageId, chat_id: targetChatId },
       reason: `Daily colorful PDF sent to Telegram (${dateLabel})`,
       actor_profile_id: params.actorId ?? null,
     });
 
     return {
       status: "SENT",
-      message: `Colorful PDF report sent to Telegram (Msg #${messageId ?? "-"})`,
+      message: `Colorful PDF report sent to Telegram (Chat ${targetChatId}, Msg #${messageId ?? "-"})`,
       messageId,
       source: cfg.source,
     };
@@ -279,7 +319,7 @@ export async function sendDailyPdfReportToTelegram(
         collection_date: params.toISO,
         approval_id: params.approvalId ?? null,
         notification_type: notificationType,
-        chat_id: cfg.chatId,
+        chat_id: targetChatId,
         file_name: fileName,
         caption,
         delivery_status: "FAILED",

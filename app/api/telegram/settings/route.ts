@@ -28,6 +28,7 @@ export async function GET() {
       source: cfg.source,
       sendOnApproval: cfg.sendOnApproval,
       hasChatId: Boolean(cfg.chatId),
+      chatId: cfg.chatId,
       logs,
     });
   } catch (err) {
@@ -42,20 +43,26 @@ export async function POST(request: NextRequest) {
     const parsed = telegramSettingsSchema.parse(body);
 
     const admin = createAdminClient();
+    const { data: existing } = await admin
+      .from("telegram_bot_settings")
+      .select("bot_token, chat_id")
+      .eq("setting_key", "default")
+      .maybeSingle();
+
     const { data, error } = await admin
       .from("telegram_bot_settings")
       .upsert(
         {
           setting_key: "default",
-          bot_token: parsed.bot_token || null,
-          chat_id: parsed.chat_id || null,
+          bot_token: parsed.bot_token?.trim() || existing?.bot_token || null,
+          chat_id: parsed.chat_id?.trim() || existing?.chat_id || null,
           send_on_approval: parsed.send_on_approval,
           is_active: parsed.is_active,
           updated_by: actor.userId,
         },
         { onConflict: "setting_key" }
       )
-      .select("id, setting_key, send_on_approval, is_active, updated_at")
+      .select("id, setting_key, chat_id, send_on_approval, is_active, updated_at")
       .single();
 
     if (error) {
