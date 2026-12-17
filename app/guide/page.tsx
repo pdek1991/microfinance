@@ -1,25 +1,15 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { AppShell } from "@/components/AppShell";
 import { useLanguage } from "@/lib/i18n/context";
+import { useAuth } from "@/components/AuthProvider";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import type { Profile } from "@/types/database";
 import { ShieldAlert } from "lucide-react";
 
 export default function UserGuidePage() {
   const { lang, t } = useLanguage();
-  const [profile, setProfile] = useState<Profile | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    fetch("/api/auth/me")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.profile) setProfile(data.profile);
-      })
-      .finally(() => setLoading(false));
-  }, []);
+  const { profile, loading } = useAuth();
 
   if (!loading && profile && profile.role !== "ADMIN") {
     return (

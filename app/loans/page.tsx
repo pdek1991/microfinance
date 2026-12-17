@@ -5,17 +5,18 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { useLanguage } from "@/lib/i18n/context";
+import { useAuth } from "@/components/AuthProvider";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { StatusBadge } from "@/components/StatusBadge";
 import { formatDateDDMMYYYY, getTodayIST } from "@/lib/calculations/date";
 import { formatINR } from "@/lib/calculations/money";
+import type { LoanReconciliation } from "@/lib/calculations/reconciliation";
 import type {
   CollectionSchedule,
   Customer,
   Loan,
-  Profile,
 } from "@/types/database";
 import {
   Search,
@@ -26,23 +27,28 @@ import {
   XCircle,
   PlusCircle,
   ArrowLeft,
+  AlertTriangle,
+  Pencil,
+  CheckCircle2,
 } from "lucide-react";
 
 interface LoanWithCustomer extends Loan {
   customers?: Customer;
+  reconciliation?: LoanReconciliation;
 }
 
 function LoansInner() {
   const { lang, t } = useLanguage();
+  const { profile } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
   const paramCustomerId = searchParams.get("customerId") || "";
   const paramLoanId = searchParams.get("loanId") || "";
   const paramQ = searchParams.get("q") || "";
 
-  const [profile, setProfile] = useState<Profile | null>(null);
   const [allLoans, setAllLoans] = useState<LoanWithCustomer[]>([]);
   const [searchText, setSearchText] = useState(paramQ);
+  const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "COMPLETED" | "PRECLOSED" | "MISMATCH">("ALL");
   const [showSuggest, setShowSuggest] = useState(false);
 
   // Selected user & loan term detail state
@@ -62,20 +68,23 @@ function LoansInner() {
   const [adjustmentAmt, setAdjustmentAmt] = useState("0");
   const [adjustmentReason, setAdjustmentReason] = useState("");
 
+  // Edit user name / loan amount / repayable amount modal state
+  const [showEditForm, setShowEditForm] = useState(false);
+  const [editCustomerName, setEditCustomerName] = useState("");
+  const [editPrincipal, setEditPrincipal] = useState("");
+  const [editRepayable, setEditRepayable] = useState("");
+  const [editDaily, setEditDaily] = useState("");
+  const [editDuration, setEditDuration] = useState("");
+  const [editReason, setEditReason] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+
   const loadDirectory = useCallback(async () => {
     setLoadingList(true);
     try {
-      const [loansRes, meRes] = await Promise.all([
-        fetch("/api/loans"),
-        fetch("/api/auth/me"),
-      ]);
+      const loansRes = await fetch("/api/loans");
       if (loansRes.ok) {
         const data = await loansRes.json();
         setAllLoans(data.loans ?? []);
-      }
-      if (meRes.ok) {
-        const me = await meRes.json();
-        setProfile(me.profile);
       }
     } finally {
       setLoadingList(false);
@@ -92,7 +101,8 @@ function LoansInner() {
       const res = await fetch(`/api/loans/${loanIdToLoad}`);
       if (res.ok) {
         const data = await res.json();
-        setSelectedLoan(data.loan);
+        const loanObj: LoanWithCustomer = data.loan;
+        setSelectedLoan(loanObj);
         setCustomerTerms(data.customerLoans ?? []);
         const scheds: CollectionSchedule[] = data.schedules ?? [];
         setSchedules(scheds);
@@ -107,9 +117,17 @@ function LoansInner() {
           );
         }
         setEditAmounts(initEdits);
-        setSettlementAmt(String(data.loan?.remaining_contractual_repayment ?? 0));
+        setSettlementAmt(String(loanObj?.remaining_contractual_repayment ?? 0));
 
-        // Default to current month if loan spans current month, else latest month in loan
+        // Pre-populate edit form
+        const cust = Array.isArray(loanObj.customers) ? loanObj.customers[0] : loanObj.customers;
+        setEditCustomerName(cust?.full_name ?? "");
+        setEditPrincipal(String(loanObj.principal_amount));
+        setEditRepayable(String(loanObj.total_contractual_repayment));
+        setEditDaily(String(loanObj.daily_installment));
+        setEditDuration(String(loanObj.duration_days));
+        setEditReason("");
+
         const currentYm = getTodayIST().slice(0, 7);
         const loanMonths = Array.from(new Set(scheds.map((s) => s.scheduled_date.slice(0, 7))));
         if (loanMonths.includes(currentYm)) {
@@ -125,7 +143,6 @@ function LoansInner() {
     }
   }, []);
 
-  // Resolve URL parameters (?customerId=...&loanId=...)
   useEffect(() => {
     if (paramLoanId) {
       loadLoanDetail(paramLoanId);
@@ -137,33 +154,68 @@ function LoansInner() {
       if (preferred) {
         loadLoanDetail(preferred.id);
       }
+    } else if (!paramLoanId && !paramCustomerId) {
+      setSelectedLoan(null);
     }
   }, [paramLoanId, paramCustomerId, allLoans, loadLoanDetail]);
 
-  // Search auto-suggest matching ANY field
-  const suggestions = useMemo(() => {
-    const q = searchText.trim().toLowerCase();
-    const list = q
-      ? allLoans.filter((l) => {
-          const cust = Array.isArray(l.customers) ? l.customers[0] : l.customers;
-          return (
-            l.loan_code.toLowerCase().includes(q) ||
-            (l.plan_name_snapshot ?? "").toLowerCase().includes(q) ||
-            (l.status ?? "").toLowerCase().includes(q) ||
-            String(l.principal_amount).includes(q) ||
-            String(l.daily_installment).includes(q) ||
-            String(l.duration_days).includes(q) ||
-            (l.start_date ?? "").includes(q) ||
-            (cust?.full_name ?? "").toLowerCase().includes(q) ||
-            (cust?.customer_code ?? "").toLowerCase().includes(q) ||
-            (cust?.mobile_number ?? "").toLowerCase().includes(q) ||
-            (cust?.address ?? "").toLowerCase().includes(q)
-          );
-        })
-      : allLoans;
+  const nonCancelledLoans = useMemo(
+    () => allLoans.filter((l) => l.status !== "CANCELLED"),
+    [allLoans]
+  );
 
-    return list.slice(0, 20);
-  }, [allLoans, searchText]);
+  const searchMatchedLoans = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    if (!q) return nonCancelledLoans;
+    return nonCancelledLoans.filter((l) => {
+      const cust = Array.isArray(l.customers) ? l.customers[0] : l.customers;
+      return (
+        l.loan_code.toLowerCase().includes(q) ||
+        (l.plan_name_snapshot ?? "").toLowerCase().includes(q) ||
+        (l.status ?? "").toLowerCase().includes(q) ||
+        String(l.principal_amount).includes(q) ||
+        String(l.daily_installment).includes(q) ||
+        String(l.duration_days).includes(q) ||
+        (l.start_date ?? "").includes(q) ||
+        (cust?.full_name ?? "").toLowerCase().includes(q) ||
+        (cust?.customer_code ?? "").toLowerCase().includes(q) ||
+        (cust?.mobile_number ?? "").toLowerCase().includes(q) ||
+        (cust?.address ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [nonCancelledLoans, searchText]);
+
+  const filteredLoans = useMemo(() => {
+    return searchMatchedLoans.filter((l) => {
+      if (statusFilter === "ALL") return true;
+      if (statusFilter === "MISMATCH") return Boolean(l.reconciliation?.isMismatch);
+      return l.status === statusFilter;
+    });
+  }, [searchMatchedLoans, statusFilter]);
+
+  const dropdownSuggestions = useMemo(
+    () => (searchText.trim() ? searchMatchedLoans.slice(0, 25) : []),
+    [searchMatchedLoans, searchText]
+  );
+
+  // Portfolio totals matching Dashboard
+  const portfolioStats = useMemo(() => {
+    const open = nonCancelledLoans.filter((l) => l.status === "ACTIVE");
+    const completed = nonCancelledLoans.filter((l) => l.status === "COMPLETED");
+    const preclosed = nonCancelledLoans.filter((l) => l.status === "PRECLOSED");
+    const mismatched = nonCancelledLoans.filter((l) => l.reconciliation?.isMismatch);
+    return {
+      totalCount: nonCancelledLoans.length,
+      openCount: open.length,
+      completedCount: completed.length,
+      preclosedCount: preclosed.length,
+      mismatchCount: mismatched.length,
+      principalDisbursed: nonCancelledLoans.reduce((a, l) => a + Number(l.principal_amount), 0),
+      totalReceivable: nonCancelledLoans.reduce((a, l) => a + Number(l.total_contractual_repayment), 0),
+      totalReceived: nonCancelledLoans.reduce((a, l) => a + Number(l.total_actual_received), 0),
+      totalPending: open.reduce((a, l) => a + Number(l.remaining_contractual_repayment), 0),
+    };
+  }, [nonCancelledLoans]);
 
   const availableMonths = useMemo(() => {
     return Array.from(new Set(schedules.map((s) => s.scheduled_date.slice(0, 7)))).sort();
@@ -184,6 +236,7 @@ function LoansInner() {
     setSelectedLoan(null);
     setSchedules([]);
     setCustomerTerms([]);
+    setShowEditForm(false);
     router.push("/loans");
   };
 
@@ -252,6 +305,40 @@ function LoansInner() {
     await Promise.all([loadLoanDetail(selectedLoan.id), loadDirectory()]);
   };
 
+  const handleEditLoanSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedLoan) return;
+    setFeedback(null);
+    setSavingEdit(true);
+    try {
+      const res = await fetch(`/api/loans/${selectedLoan.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          customer_name: editCustomerName.trim(),
+          principal_amount: Number(editPrincipal),
+          total_contractual_repayment: Number(editRepayable),
+          daily_installment: Number(editDaily),
+          duration_days: Number.parseInt(editDuration, 10),
+          reason: editReason.trim() || "Admin edited user/loan details",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setFeedback({ type: "err", text: lang === "mr" ? data.message_mr || data.message : data.message });
+        return;
+      }
+      setShowEditForm(false);
+      setFeedback({
+        type: "ok",
+        text: lang === "mr" ? "ग्राहक व कर्ज माहिती अद्ययावत झाली." : "Customer & loan details updated.",
+      });
+      await Promise.all([loadLoanDetail(selectedLoan.id), loadDirectory()]);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   const isAdmin = profile?.role === "ADMIN";
   const selectedCust = selectedLoan
     ? Array.isArray(selectedLoan.customers)
@@ -261,7 +348,7 @@ function LoansInner() {
 
   return (
     <AppShell>
-      <div className="space-y-5">
+      <div className="space-y-4">
         {/* Top Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -287,6 +374,7 @@ function LoansInner() {
               <Input
                 value={searchText}
                 onFocus={() => setShowSuggest(true)}
+                onBlur={() => setTimeout(() => setShowSuggest(false), 180)}
                 onChange={(e) => {
                   setSearchText(e.target.value);
                   setShowSuggest(true);
@@ -294,15 +382,15 @@ function LoansInner() {
                 placeholder={`${t.common.search}: ${t.customers.fullName} / ${t.loans.loanId} / ${t.customers.mobileNumber} / ${t.loans.plan}`}
                 className="h-11 pl-9 text-sm"
               />
-              {showSuggest && suggestions.length > 0 && (
+              {showSuggest && dropdownSuggestions.length > 0 && (
                 <div className="absolute left-0 right-0 top-12 z-40 max-h-72 overflow-y-auto rounded-lg border bg-white shadow-xl divide-y">
-                  {suggestions.map((l) => {
+                  {dropdownSuggestions.map((l) => {
                     const c = Array.isArray(l.customers) ? l.customers[0] : l.customers;
                     return (
                       <button
                         key={l.id}
                         type="button"
-                        onClick={() => handleSelectLoan(l)}
+                        onMouseDown={() => handleSelectLoan(l)}
                         className="flex w-full items-center justify-between px-3.5 py-2.5 text-left hover:bg-sky-50"
                       >
                         <div>
@@ -339,57 +427,181 @@ function LoansInner() {
           </div>
         )}
 
-        {/* If NO user selected yet -> show selectable customer cards/list */}
+        {/* If NO user selected yet -> show ALL loans & exact portfolio summary */}
         {!selectedLoan ? (
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-base">
-                {lang === "mr"
-                  ? "ग्राहक निवडा (दैनिक वसुली व सर्व महिने पाहण्यासाठी)"
-                  : "Select a User to View Monthly & Daily Collection Details"}
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              {loadingList ? (
-                <p className="text-sm text-slate-500">{t.common.loading}</p>
-              ) : suggestions.length === 0 ? (
-                <p className="text-sm text-slate-500">{t.common.noData}</p>
-              ) : (
-                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {suggestions.map((l) => {
-                    const c = Array.isArray(l.customers) ? l.customers[0] : l.customers;
-                    return (
-                      <button
-                        key={l.id}
-                        type="button"
-                        onClick={() => handleSelectLoan(l)}
-                        className="rounded-lg border bg-white p-3 text-left transition hover:border-primary hover:bg-sky-50/40"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <p className="text-sm font-bold text-slate-900">{c?.full_name ?? "-"}</p>
-                            <p className="font-mono text-xs text-primary">
-                              {l.loan_code} • Term #{l.term_number ?? 1}
-                            </p>
+          <div className="space-y-4">
+            {/* Portfolio Summary Strip (matches Dashboard 1:1) */}
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="rounded-lg border bg-white p-2.5 text-xs">
+                <p className="text-slate-500">{t.dashboard.totalLoansCount}</p>
+                <p className="text-base font-bold text-slate-900">{portfolioStats.totalCount}</p>
+                <p className="text-[10px] text-slate-500">
+                  {t.statuses.ACTIVE}: {portfolioStats.openCount} | {t.statuses.COMPLETED}:{" "}
+                  {portfolioStats.completedCount + portfolioStats.preclosedCount}
+                </p>
+              </div>
+              <div className="rounded-lg border bg-white p-2.5 text-xs">
+                <p className="text-slate-500">{t.dashboard.principalDisbursed}</p>
+                <p className="text-base font-bold text-slate-900">
+                  {formatINR(portfolioStats.principalDisbursed)}
+                </p>
+              </div>
+              <div className="rounded-lg border bg-white p-2.5 text-xs">
+                <p className="text-slate-500">{t.dashboard.contractualRepayment}</p>
+                <p className="text-base font-bold text-slate-900">
+                  {formatINR(portfolioStats.totalReceivable)}
+                </p>
+              </div>
+              <div className="rounded-lg border border-l-4 border-l-emerald-500 bg-white p-2.5 text-xs">
+                <p className="text-slate-500">{t.dashboard.actualReceived}</p>
+                <p className="text-base font-bold text-emerald-700">
+                  {formatINR(portfolioStats.totalReceived)}
+                </p>
+              </div>
+              <div className="rounded-lg border border-l-4 border-l-amber-500 bg-white p-2.5 text-xs">
+                <p className="text-slate-500">{t.dashboard.remainingRepayment}</p>
+                <p className="text-base font-bold text-amber-800">
+                  {formatINR(portfolioStats.totalPending)}
+                </p>
+              </div>
+              <div
+                className={`rounded-lg border border-l-4 p-2.5 text-xs ${
+                  portfolioStats.mismatchCount > 0
+                    ? "border-rose-300 border-l-rose-600 bg-rose-50"
+                    : "border-l-emerald-500 bg-white"
+                }`}
+              >
+                <p className="text-slate-600">{lang === "mr" ? "जुळणी फरक" : "Mismatches"}</p>
+                <p
+                  className={`text-base font-bold ${
+                    portfolioStats.mismatchCount > 0 ? "text-rose-700" : "text-emerald-700"
+                  }`}
+                >
+                  {portfolioStats.mismatchCount}
+                </p>
+              </div>
+            </div>
+
+            {/* Filter Pills */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { key: "ALL", label: `${lang === "mr" ? "सर्व" : "All"} (${portfolioStats.totalCount})` },
+                  { key: "ACTIVE", label: `${t.statuses.ACTIVE} (${portfolioStats.openCount})` },
+                  { key: "COMPLETED", label: `${t.statuses.COMPLETED} (${portfolioStats.completedCount})` },
+                  { key: "PRECLOSED", label: `${t.statuses.PRECLOSED} (${portfolioStats.preclosedCount})` },
+                  {
+                    key: "MISMATCH",
+                    label: `${lang === "mr" ? "जुळणी फरक" : "Mismatch"} (${portfolioStats.mismatchCount})`,
+                  },
+                ] as const
+              ).map((tab) => (
+                <Button
+                  key={tab.key}
+                  size="sm"
+                  variant={statusFilter === tab.key ? "default" : "outline"}
+                  onClick={() => setStatusFilter(tab.key)}
+                  className="h-9 text-xs"
+                >
+                  {tab.label}
+                </Button>
+              ))}
+            </div>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base">
+                  {lang === "mr"
+                    ? `सर्व ग्राहक व कर्जे (${filteredLoans.length}) — तपशील पाहण्यासाठी क्लिक करा`
+                    : `All Users & Loans (${filteredLoans.length}) — Tap to View Details`}
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                {loadingList ? (
+                  <p className="text-sm text-slate-500">{t.common.loading}</p>
+                ) : filteredLoans.length === 0 ? (
+                  <p className="text-sm text-slate-500">{t.common.noData}</p>
+                ) : (
+                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                    {filteredLoans.map((l) => {
+                      const c = Array.isArray(l.customers) ? l.customers[0] : l.customers;
+                      const recon = l.reconciliation;
+                      const isShort = recon?.severity === "SHORT";
+                      const isAhead = recon?.severity === "AHEAD";
+                      return (
+                        <button
+                          key={l.id}
+                          type="button"
+                          onClick={() => handleSelectLoan(l)}
+                          className={`rounded-lg border p-3 text-left transition hover:border-primary hover:bg-sky-50/40 ${
+                            isShort
+                              ? "border-rose-300 bg-rose-50/50"
+                              : isAhead
+                              ? "border-amber-300 bg-amber-50/40"
+                              : "bg-white"
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-bold text-slate-900">
+                                {c?.full_name ?? "-"}
+                              </p>
+                              <p className="font-mono text-xs text-primary">
+                                {l.loan_code} • Term #{l.term_number ?? 1}
+                              </p>
+                            </div>
+                            <StatusBadge status={l.status} />
                           </div>
-                          <StatusBadge status={l.status} />
-                        </div>
-                        <div className="mt-2 flex justify-between text-xs text-slate-600">
-                          <span>{formatINR(l.principal_amount)}</span>
-                          <span>
-                            {t.loans.remainingContractualRepayment}:{" "}
-                            <strong className="text-amber-800">
-                              {formatINR(l.remaining_contractual_repayment)}
-                            </strong>
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </CardContent>
-          </Card>
+
+                          <div className="mt-2 grid grid-cols-3 gap-1.5 text-[11px] text-slate-600">
+                            <div>
+                              <span className="text-slate-400">{t.loans.originalPrincipal}</span>
+                              <p className="font-semibold text-slate-800">{formatINR(l.principal_amount)}</p>
+                            </div>
+                            <div>
+                              <span className="text-slate-400">{t.loans.totalActualReceived}</span>
+                              <p className="font-bold text-emerald-700">{formatINR(l.total_actual_received)}</p>
+                            </div>
+                            <div>
+                              <span className="text-slate-400">{t.loans.remainingContractualRepayment}</span>
+                              <p className="font-bold text-amber-800">
+                                {formatINR(l.remaining_contractual_repayment)}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-1 border-t pt-1.5 text-[11px]">
+                            <span className="text-slate-500">
+                              {formatDateDDMMYYYY(l.start_date)} → {formatDateDDMMYYYY(l.expected_end_date)}
+                            </span>
+                            {recon?.isMismatch ? (
+                              <span
+                                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-bold ${
+                                  isShort
+                                    ? "bg-rose-100 text-rose-800"
+                                    : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                <AlertTriangle className="h-3 w-3" />
+                                {recon.daysCompleted}d×{formatINR(l.daily_installment)}=
+                                {formatINR(recon.expectedByDaysRupees)} ({recon.differenceRupees >= 0 ? "+" : ""}
+                                {formatINR(recon.differenceRupees)})
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-0.5 text-emerald-700 font-medium">
+                                <CheckCircle2 className="h-3 w-3" />
+                                {recon?.daysCompleted ?? 0}d {lang === "mr" ? "जुळले" : "Matched"}
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
         ) : loadingDetail ? (
           <p className="text-sm text-slate-500">{t.common.loading}</p>
         ) : (
@@ -398,17 +610,26 @@ function LoansInner() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Button size="sm" variant="outline" onClick={handleClearSelection} className="gap-1.5">
                 <ArrowLeft className="h-4 w-4" />
-                {lang === "mr" ? "दुसरा ग्राहक निवडा" : "Change User"}
+                {lang === "mr" ? "सर्व ग्राहक पहा" : "All Users"}
               </Button>
               <div className="flex flex-wrap gap-2">
-                <a
-                  href={`/api/reports/pdf?type=customer_ledger&loanId=${selectedLoan.id}&lang=${lang}`}
-                >
+                <a href={`/api/reports/pdf?type=customer_ledger&loanId=${selectedLoan.id}&lang=${lang}`}>
                   <Button size="sm" variant="outline" className="gap-1.5">
                     <FileDown className="h-4 w-4" />
                     {t.common.downloadPdf}
                   </Button>
                 </a>
+                {isAdmin && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setShowEditForm(!showEditForm)}
+                    className="gap-1.5"
+                  >
+                    <Pencil className="h-4 w-4" />
+                    {lang === "mr" ? "नाव / कर्ज रक्कम बदला" : "Edit Name / Loan"}
+                  </Button>
+                )}
                 {isAdmin && selectedLoan.status === "ACTIVE" && (
                   <Button
                     size="sm"
@@ -431,7 +652,7 @@ function LoansInner() {
               </div>
             </div>
 
-            {/* Loan Term Switcher (Current / Previous Terms) */}
+            {/* Loan Term Switcher */}
             {customerTerms.length > 1 && (
               <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-white p-3">
                 <span className="text-xs font-semibold text-slate-600">{t.loans.selectTerm}:</span>
@@ -453,8 +674,12 @@ function LoansInner() {
               </div>
             )}
 
-            {/* Loan Summary Card */}
-            <Card className="border-2 border-slate-200">
+            {/* Loan Summary Card + Mismatch / Closure Banner */}
+            <Card
+              className={`border-2 ${
+                selectedLoan.reconciliation?.isMismatch ? "border-rose-400" : "border-slate-200"
+              }`}
+            >
               <CardHeader className="border-b bg-slate-50 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -467,40 +692,173 @@ function LoansInner() {
                     <p className="text-xs text-slate-500">
                       {selectedLoan.plan_name_snapshot} • {formatDateDDMMYYYY(selectedLoan.start_date)} →{" "}
                       {formatDateDDMMYYYY(selectedLoan.expected_end_date)}
+                      {selectedLoan.closed_date
+                        ? ` • ${t.loans.closedDate}: ${formatDateDDMMYYYY(selectedLoan.closed_date)}`
+                        : ""}
                     </p>
                   </div>
-                  <StatusBadge status={selectedLoan.status} />
+                  <div className="flex items-center gap-2">
+                    <StatusBadge status={selectedLoan.status} />
+                    {selectedLoan.status === "COMPLETED" && (
+                      <span className="rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                        {Number(selectedLoan.remaining_contractual_repayment) === 0
+                          ? lang === "mr"
+                            ? "पूर्ण वसुली"
+                            : "Full Recovery"
+                          : lang === "mr"
+                          ? "कालावधी पूर्ण"
+                          : "Tenure Completed"}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </CardHeader>
-              <CardContent className="grid grid-cols-2 gap-3 p-4 text-xs sm:grid-cols-5">
-                <div>
-                  <span className="text-slate-500">{t.loans.originalPrincipal}</span>
-                  <p className="text-sm font-bold">{formatINR(selectedLoan.principal_amount)}</p>
+              <CardContent className="space-y-3 p-4">
+                <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-5">
+                  <div>
+                    <span className="text-slate-500">{t.loans.originalPrincipal}</span>
+                    <p className="text-sm font-bold">{formatINR(selectedLoan.principal_amount)}</p>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{t.loans.dailyInstallment}</span>
+                    <p className="text-sm font-bold">
+                      {formatINR(selectedLoan.daily_installment)} × {selectedLoan.duration_days}d
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{t.loans.totalContractualRepayment}</span>
+                    <p className="text-sm font-bold">
+                      {formatINR(selectedLoan.total_contractual_repayment)}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{t.loans.totalActualReceived}</span>
+                    <p className="text-sm font-bold text-emerald-700">
+                      {formatINR(selectedLoan.total_actual_received)}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{t.loans.remainingContractualRepayment}</span>
+                    <p className="text-sm font-bold text-amber-800">
+                      {formatINR(selectedLoan.remaining_contractual_repayment)}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <span className="text-slate-500">{t.loans.dailyInstallment}</span>
-                  <p className="text-sm font-bold">
-                    {formatINR(selectedLoan.daily_installment)} × {selectedLoan.duration_days}d
-                  </p>
-                </div>
-                <div>
-                  <span className="text-slate-500">{t.loans.totalContractualRepayment}</span>
-                  <p className="text-sm font-bold">{formatINR(selectedLoan.total_contractual_repayment)}</p>
-                </div>
-                <div>
-                  <span className="text-slate-500">{t.loans.totalActualReceived}</span>
-                  <p className="text-sm font-bold text-emerald-700">
-                    {formatINR(selectedLoan.total_actual_received)}
-                  </p>
-                </div>
-                <div>
-                  <span className="text-slate-500">{t.loans.remainingContractualRepayment}</span>
-                  <p className="text-sm font-bold text-amber-800">
-                    {formatINR(selectedLoan.remaining_contractual_repayment)}
-                  </p>
-                </div>
+
+                {selectedLoan.reconciliation?.isMismatch && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
+                    <span>
+                      <strong>{lang === "mr" ? "जुळणी विसंगती:" : "Mismatch Highlight:"}</strong>{" "}
+                      {selectedLoan.reconciliation.daysCompleted} {lang === "mr" ? "दिवस" : "days"} ×{" "}
+                      {formatINR(selectedLoan.daily_installment)} ={" "}
+                      <strong>{formatINR(selectedLoan.reconciliation.expectedByDaysRupees)}</strong>,{" "}
+                      {lang === "mr" ? "प्रत्यक्ष जमा" : "Actual Paid"} ={" "}
+                      <strong>{formatINR(selectedLoan.total_actual_received)}</strong> (
+                      {selectedLoan.reconciliation.differenceRupees >= 0 ? "+" : ""}
+                      {formatINR(selectedLoan.reconciliation.differenceRupees)})
+                    </span>
+                  </div>
+                )}
               </CardContent>
             </Card>
+
+            {/* Admin Edit Name / Loan Amount / Repayable Amount Form */}
+            {isAdmin && showEditForm && (
+              <Card className="border-sky-300 bg-sky-50/30">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-base">
+                    {lang === "mr"
+                      ? "ग्राहक नाव, मुद्दल, परतफेड व दैनिक हप्ता सुधारा"
+                      : "Edit Customer Name, Loan Amount & Repayable Amount"}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <form onSubmit={handleEditLoanSave} className="grid gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold">{t.customers.fullName} *</label>
+                      <Input
+                        required
+                        value={editCustomerName}
+                        onChange={(e) => setEditCustomerName(e.target.value)}
+                        className="h-10 bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold">
+                        {t.loans.originalPrincipal} (₹) *
+                      </label>
+                      <Input
+                        type="number"
+                        min="1"
+                        step="0.01"
+                        required
+                        value={editPrincipal}
+                        onChange={(e) => setEditPrincipal(e.target.value)}
+                        className="h-10 bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold">
+                        {t.loans.totalContractualRepayment} (₹) *
+                      </label>
+                      <Input
+                        type="number"
+                        min="1"
+                        step="0.01"
+                        required
+                        value={editRepayable}
+                        onChange={(e) => setEditRepayable(e.target.value)}
+                        className="h-10 bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold">
+                        {t.loans.dailyInstallment} (₹) *
+                      </label>
+                      <Input
+                        type="number"
+                        min="1"
+                        step="0.01"
+                        required
+                        value={editDaily}
+                        onChange={(e) => setEditDaily(e.target.value)}
+                        className="h-10 bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold">{t.loans.durationDays} *</label>
+                      <Input
+                        type="number"
+                        min="1"
+                        max="3650"
+                        required
+                        value={editDuration}
+                        onChange={(e) => setEditDuration(e.target.value)}
+                        className="h-10 bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold">{t.common.reason}</label>
+                      <Input
+                        value={editReason}
+                        onChange={(e) => setEditReason(e.target.value)}
+                        placeholder={lang === "mr" ? "बदलाचे कारण" : "Reason for edit"}
+                        className="h-10 bg-white"
+                      />
+                    </div>
+                    <div className="sm:col-span-3 flex gap-2">
+                      <Button type="submit" disabled={savingEdit}>
+                        {savingEdit ? t.common.loading : t.common.save}
+                      </Button>
+                      <Button type="button" variant="outline" onClick={() => setShowEditForm(false)}>
+                        {t.common.cancel}
+                      </Button>
+                    </div>
+                  </form>
+                </CardContent>
+              </Card>
+            )}
 
             {/* Admin Close / Preclose Panel */}
             {isAdmin && showCloseForm && selectedLoan.status === "ACTIVE" && (
@@ -608,9 +966,7 @@ function LoansInner() {
                       visibleSchedules.map((s) => (
                         <tr
                           key={s.id}
-                          className={
-                            s.status === "MISSED" ? "bg-rose-50/60" : "hover:bg-slate-50"
-                          }
+                          className={s.status === "MISSED" ? "bg-rose-50/60" : "hover:bg-slate-50"}
                         >
                           <td className="px-3 py-2.5 font-mono font-semibold">#{s.day_number}</td>
                           <td className="px-3 py-2.5 whitespace-nowrap">

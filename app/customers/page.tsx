@@ -4,14 +4,16 @@ import React, { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { useLanguage } from "@/lib/i18n/context";
+import { useAuth } from "@/components/AuthProvider";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { StatusBadge } from "@/components/StatusBadge";
 import { formatDateDDMMYYYY, getTodayIST } from "@/lib/calculations/date";
 import { formatINR } from "@/lib/calculations/money";
-import type { Customer, Loan, LoanPlan, Profile } from "@/types/database";
-import { Search, UserPlus, AlertCircle, ChevronRight } from "lucide-react";
+import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
+import type { Customer, Loan, LoanPlan } from "@/types/database";
+import { Search, UserPlus, AlertCircle, ChevronRight, Pencil, AlertTriangle } from "lucide-react";
 
 interface CustomerWithLoans extends Customer {
   loans?: Loan[];
@@ -19,6 +21,7 @@ interface CustomerWithLoans extends Customer {
 
 function CustomersInner() {
   const { lang, t } = useLanguage();
+  const { profile } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialQ = searchParams.get("q") ?? "";
@@ -28,9 +31,15 @@ function CustomersInner() {
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [customers, setCustomers] = useState<CustomerWithLoans[]>([]);
   const [plans, setPlans] = useState<LoanPlan[]>([]);
-  const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(openCreateParam);
+
+  // Edit customer modal state
+  const [editingCustomer, setEditingCustomer] = useState<CustomerWithLoans | null>(null);
+  const [editCustName, setEditCustName] = useState("");
+  const [editCustMobile, setEditCustMobile] = useState("");
+  const [editCustAddress, setEditCustAddress] = useState("");
+  const [savingCustEdit, setSavingCustEdit] = useState(false);
 
   // Unified Customer + Loan (including historical data) form state
   const [fullName, setFullName] = useState("");
@@ -43,6 +52,7 @@ function CustomersInner() {
   const [totalReceivable, setTotalReceivable] = useState("");
   const [startDate, setStartDate] = useState(getTodayIST());
   const [historicalReceived, setHistoricalReceived] = useState("0");
+  const [markPaidFromStart, setMarkPaidFromStart] = useState(true);
   const [allowExistingClosed, setAllowExistingClosed] = useState(false);
   const [notes, setNotes] = useState("");
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -51,10 +61,9 @@ function CustomersInner() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [custRes, planRes, meRes] = await Promise.all([
+      const [custRes, planRes] = await Promise.all([
         fetch(`/api/customers?q=${encodeURIComponent(q)}&status=ALL`),
         fetch("/api/loan-plans"),
-        fetch("/api/auth/me"),
       ]);
       if (custRes.ok) {
         const data = await custRes.json();
@@ -63,10 +72,6 @@ function CustomersInner() {
       if (planRes.ok) {
         const pData = await planRes.json();
         setPlans((pData.plans ?? []).filter((p: LoanPlan) => p.is_active));
-      }
-      if (meRes.ok) {
-        const me = await meRes.json();
-        setProfile(me.profile);
       }
     } finally {
       setLoading(false);
@@ -158,6 +163,7 @@ function CustomersInner() {
             : Number(dailyAmount) * Number.parseInt(durationDays, 10),
           start_date: startDate,
           historical_received: Number(historicalReceived || 0),
+          mark_paid_from_start: markPaidFromStart,
         }),
       });
       const data = await res.json();
@@ -189,6 +195,46 @@ function CustomersInner() {
     }
   };
 
+  const openEditModal = (c: CustomerWithLoans, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setEditingCustomer(c);
+    setEditCustName(c.full_name);
+    setEditCustMobile(c.mobile_number ?? "");
+    setEditCustAddress(c.address ?? "");
+  };
+
+  const handleSaveCustomerEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCustomer) return;
+    setSavingCustEdit(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/customers/${editingCustomer.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          full_name: editCustName.trim(),
+          mobile_number: editCustMobile.trim(),
+          address: editCustAddress.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setFeedback({ type: "err", text: lang === "mr" ? data.message_mr || data.message : data.message });
+        return;
+      }
+      setEditingCustomer(null);
+      setFeedback({
+        type: "ok",
+        text: lang === "mr" ? "ग्राहक माहिती जतन झाली." : "Customer details updated.",
+      });
+      loadData();
+    } finally {
+      setSavingCustEdit(false);
+    }
+  };
+
+  const todayIST = getTodayIST();
   const isAdmin = profile?.role === "ADMIN";
 
   // Build rows with latest/active loan summary
@@ -426,6 +472,19 @@ function CustomersInner() {
                   <Input value={notes} onChange={(e) => setNotes(e.target.value)} className="h-10" />
                 </div>
 
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={markPaidFromStart}
+                      onChange={(e) => setMarkPaidFromStart(e.target.checked)}
+                    />
+                    {lang === "mr"
+                      ? "कर्ज सुरुवातीच्या तारखेपासून आजपर्यंतचे दैनिक हप्ते जमा (Paid) म्हणून नोंदवा"
+                      : "Mark daily payments as paid from loan start date till today"}
+                  </label>
+                </div>
+
                 <div className="sm:col-span-2 lg:col-span-3 flex gap-2 pt-2">
                   <Button type="submit" disabled={submitting || duplicateHasActiveLoan} className="h-10">
                     {submitting ? t.common.loading : t.common.save}
@@ -479,11 +538,15 @@ function CustomersInner() {
               <CardContent className="p-6 text-center text-sm text-slate-500">{t.common.noData}</CardContent>
             </Card>
           ) : (
-            rows.map(({ customer: c, primaryLoan, loansCount }) => (
+            rows.map(({ customer: c, primaryLoan, loansCount }) => {
+              const recon = primaryLoan ? calculateLoanReconciliation(primaryLoan, todayIST) : null;
+              return (
               <Card
                 key={c.id}
                 onClick={() => openCustomerInLoans(c.id, primaryLoan?.id)}
-                className="cursor-pointer transition active:scale-[0.99] hover:border-primary"
+                className={`cursor-pointer transition active:scale-[0.99] hover:border-primary ${
+                  recon?.isMismatch ? "border-rose-300 bg-rose-50/40" : ""
+                }`}
               >
                 <CardContent className="space-y-2.5 p-4">
                   <div className="flex items-start justify-between gap-2">
@@ -495,10 +558,29 @@ function CustomersInner() {
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5">
+                      {isAdmin && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={(e) => openEditModal(c, e)}
+                          className="h-7 px-2 text-xs"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </Button>
+                      )}
                       {primaryLoan && <StatusBadge status={primaryLoan.status} />}
                       <ChevronRight className="h-4 w-4 text-slate-400" />
                     </div>
                   </div>
+                  {recon?.isMismatch && (
+                    <div className="flex items-center gap-1 rounded bg-rose-100 px-2 py-1 text-[11px] font-semibold text-rose-800">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {recon.daysCompleted}d × {formatINR(primaryLoan!.daily_installment)} ={" "}
+                        {formatINR(recon.expectedByDaysRupees)} ≠ {formatINR(primaryLoan!.total_actual_received)}
+                      </span>
+                    </div>
+                  )}
                   {primaryLoan ? (
                     <>
                       <div className="flex justify-between text-xs text-slate-600">
@@ -533,7 +615,8 @@ function CustomersInner() {
                   )}
                 </CardContent>
               </Card>
-            ))
+              );
+            })
           )}
         </div>
 
@@ -552,27 +635,32 @@ function CustomersInner() {
                   <th className="px-3 py-3">{t.loans.totalActualReceived}</th>
                   <th className="px-3 py-3">{t.loans.remainingContractualRepayment}</th>
                   <th className="px-3 py-3">{t.common.status}</th>
+                  {isAdmin && <th className="px-3 py-3">{t.common.actions}</th>}
                 </tr>
               </thead>
               <tbody className="divide-y">
                 {loading ? (
                   <tr>
-                    <td colSpan={9} className="px-4 py-6 text-center text-slate-500">
+                    <td colSpan={isAdmin ? 10 : 9} className="px-4 py-6 text-center text-slate-500">
                       {t.common.loading}
                     </td>
                   </tr>
                 ) : rows.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="px-4 py-6 text-center text-slate-500">
+                    <td colSpan={isAdmin ? 10 : 9} className="px-4 py-6 text-center text-slate-500">
                       {t.common.noData}
                     </td>
                   </tr>
                 ) : (
-                  rows.map(({ customer: c, primaryLoan, loansCount }) => (
+                  rows.map(({ customer: c, primaryLoan, loansCount }) => {
+                    const recon = primaryLoan ? calculateLoanReconciliation(primaryLoan, todayIST) : null;
+                    return (
                     <tr
                       key={c.id}
                       onClick={() => openCustomerInLoans(c.id, primaryLoan?.id)}
-                      className="cursor-pointer hover:bg-sky-50/70 transition-colors"
+                      className={`cursor-pointer transition-colors ${
+                        recon?.isMismatch ? "bg-rose-50/60 hover:bg-rose-100/60" : "hover:bg-sky-50/70"
+                      }`}
                     >
                       <td className="px-3 py-3">
                         <p className="text-sm font-bold text-slate-900">{c.full_name}</p>
@@ -581,6 +669,11 @@ function CustomersInner() {
                           {primaryLoan ? ` • ${primaryLoan.loan_code} (T${primaryLoan.term_number ?? 1})` : ""}
                           {loansCount > 1 ? ` • ${loansCount} terms` : ""}
                         </p>
+                        {recon?.isMismatch && (
+                          <span className="mt-0.5 inline-block rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                            {recon.daysCompleted}d×{formatINR(primaryLoan!.daily_installment)}≠{formatINR(primaryLoan!.total_actual_received)}
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-3 font-semibold">
                         {primaryLoan ? formatINR(primaryLoan.principal_amount) : "-"}
@@ -608,14 +701,78 @@ function CustomersInner() {
                       <td className="px-3 py-3">
                         {primaryLoan ? <StatusBadge status={primaryLoan.status} /> : "-"}
                       </td>
+                      {isAdmin && (
+                        <td className="px-3 py-3">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={(e) => openEditModal(c, e)}
+                            className="h-7 gap-1 px-2 text-xs"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            {t.common.edit}
+                          </Button>
+                        </td>
+                      )}
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
           </CardContent>
         </Card>
       </div>
+
+      {editingCustomer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <Card className="w-full max-w-md bg-white shadow-2xl">
+            <CardHeader>
+              <CardTitle className="text-base">
+                {lang === "mr" ? "ग्राहक माहिती सुधारा" : "Edit Customer Details"}
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleSaveCustomerEdit} className="space-y-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">{t.customers.fullName} *</label>
+                  <Input
+                    required
+                    value={editCustName}
+                    onChange={(e) => setEditCustName(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">{t.customers.mobileNumber}</label>
+                  <Input
+                    value={editCustMobile}
+                    onChange={(e) => setEditCustMobile(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">{t.customers.address}</label>
+                  <Input
+                    value={editCustAddress}
+                    onChange={(e) => setEditCustAddress(e.target.value)}
+                  />
+                </div>
+                <div className="flex gap-2 pt-2">
+                  <Button type="submit" disabled={savingCustEdit}>
+                    {savingCustEdit ? t.common.loading : t.common.save}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setEditingCustomer(null)}
+                  >
+                    {t.common.cancel}
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
+      )}
     </AppShell>
   );
 }

@@ -5,17 +5,18 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { useLanguage } from "@/lib/i18n/context";
+import { useAuth } from "@/components/AuthProvider";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { StatusBadge } from "@/components/StatusBadge";
 import { formatDateDDMMYYYY, getTodayIST } from "@/lib/calculations/date";
 import { formatINR } from "@/lib/calculations/money";
+import type { LoanReconciliation } from "@/lib/calculations/reconciliation";
 import type {
   CollectionSchedule,
   DailyCollectionApproval,
   Loan,
-  Profile,
 } from "@/types/database";
 import {
   Check,
@@ -24,29 +25,34 @@ import {
   AlertTriangle,
   Plus,
   Clock,
+  Send,
 } from "lucide-react";
+
+interface EnrichedSchedule extends CollectionSchedule {
+  reconciliation?: LoanReconciliation | null;
+}
 
 function DailyCollectionsInner() {
   const { lang, t } = useLanguage();
+  const { profile } = useAuth();
   const searchParams = useSearchParams();
   const initialDate = searchParams.get("date") || getTodayIST();
 
   const [date, setDate] = useState(initialDate);
-  const [schedules, setSchedules] = useState<CollectionSchedule[]>([]);
+  const [schedules, setSchedules] = useState<EnrichedSchedule[]>([]);
   const [approval, setApproval] = useState<DailyCollectionApproval | null>(null);
   const [activeLoans, setActiveLoans] = useState<Loan[]>([]);
   const [unapprovedDates, setUnapprovedDates] = useState<
     Array<{ date: string; activeCount: number; expectedTotal: number }>
   >([]);
-  const [profile, setProfile] = useState<Profile | null>(null);
   const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [editedFlags, setEditedFlags] = useState<Record<string, boolean>>({});
   const [filterMode, setFilterMode] = useState<"ALL" | "PENDING" | "PAID" | "MISSED">("ALL");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [sendingTelegram, setSendingTelegram] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err" | "warn"; text: string } | null>(null);
 
-  // Manual entry modal/drawer for any active user
   const [showManual, setShowManual] = useState(false);
   const [manualLoanId, setManualLoanId] = useState("");
   const [manualAmount, setManualAmount] = useState("");
@@ -60,13 +66,10 @@ function DailyCollectionsInner() {
   const loadCollections = useCallback(async () => {
     setLoading(true);
     try {
-      const [colRes, meRes] = await Promise.all([
-        fetch(`/api/collections?date=${encodeURIComponent(date)}`),
-        fetch("/api/auth/me"),
-      ]);
+      const colRes = await fetch(`/api/collections?date=${encodeURIComponent(date)}`);
       if (colRes.ok) {
         const data = await colRes.json();
-        const rows: CollectionSchedule[] = data.schedules ?? [];
+        const rows: EnrichedSchedule[] = data.schedules ?? [];
         setSchedules(rows);
         setApproval(data.approval ?? null);
         setActiveLoans(data.activeLoans ?? []);
@@ -76,10 +79,6 @@ function DailyCollectionsInner() {
           setManualAmount(String(data.activeLoans[0].daily_installment));
         }
 
-        // Auto-fill daily amounts:
-        // If already recorded (>0), show recorded amount.
-        // If marked MISSED (Not Received), show 0.
-        // If PENDING, auto-fill with loan's expected daily amount!
         const initAmounts: Record<string, string> = {};
         for (const r of rows) {
           if (Number(r.actual_received_amount) > 0) {
@@ -92,10 +91,6 @@ function DailyCollectionsInner() {
         }
         setAmounts(initAmounts);
         setEditedFlags({});
-      }
-      if (meRes.ok) {
-        const me = await meRes.json();
-        setProfile(me.profile);
       }
     } finally {
       setLoading(false);
@@ -111,7 +106,7 @@ function DailyCollectionsInner() {
     setEditedFlags((prev) => ({ ...prev, [schedId]: true }));
   };
 
-  const handleSaveSingle = async (sched: CollectionSchedule, forcedAmount?: number) => {
+  const handleSaveSingle = async (sched: EnrichedSchedule, forcedAmount?: number) => {
     setFeedback(null);
     const amount = forcedAmount !== undefined ? forcedAmount : Number(amounts[sched.id] ?? sched.expected_amount);
     const isAuto = forcedAmount === undefined && !editedFlags[sched.id] && sched.status === "PENDING";
@@ -167,6 +162,7 @@ function DailyCollectionsInner() {
         body: JSON.stringify({
           collection_date: date,
           entries,
+          lang,
         }),
       });
       const data = await res.json();
@@ -174,16 +170,55 @@ function DailyCollectionsInner() {
         setFeedback({ type: "err", text: lang === "mr" ? data.message_mr || data.message : data.message });
         return;
       }
+
+      const tgInfo = data.telegram;
+      const tgText =
+        tgInfo?.status === "SENT"
+          ? lang === "mr"
+            ? " Telegram वर रंगीत PDF अहवाल पाठवला!"
+            : " Colorful PDF report sent to Telegram!"
+          : tgInfo?.status === "NOT_CONFIGURED"
+          ? lang === "mr"
+            ? " (टीप: Telegram Bot Token/Chat ID कॉन्फिगर केलेले नाही)"
+            : " (Note: Telegram bot env/settings not configured)"
+          : tgInfo?.status === "FAILED"
+          ? ` (Telegram: ${tgInfo.message})`
+          : "";
+
       setFeedback({
-        type: "ok",
+        type: tgInfo?.status === "FAILED" ? "warn" : "ok",
         text:
-          lang === "mr"
+          (lang === "mr"
             ? `${formatDateDDMMYYYY(date)} ची दैनिक वसुली मंजूर व जतन झाली!`
-            : `Daily collection for ${formatDateDDMMYYYY(date)} approved and saved!`,
+            : `Daily collection for ${formatDateDDMMYYYY(date)} approved and saved!`) + tgText,
       });
       loadCollections();
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleSendTelegram = async () => {
+    setFeedback(null);
+    setSendingTelegram(true);
+    try {
+      const res = await fetch("/api/telegram/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ from: date, to: date, scope: "all", lang }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setFeedback({ type: "err", text: data.message });
+        return;
+      }
+      const tg = data.telegram;
+      setFeedback({
+        type: tg.status === "SENT" ? "ok" : "warn",
+        text: tg.message,
+      });
+    } finally {
+      setSendingTelegram(false);
     }
   };
 
@@ -245,7 +280,7 @@ function DailyCollectionsInner() {
         {/* Header & Date Selector */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">{t.collections.title}</h1>
               {approval?.status === "APPROVED" ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
@@ -277,6 +312,17 @@ function DailyCollectionsInner() {
               >
                 <Plus className="h-4 w-4" />
                 {t.collections.addManualEntry}
+              </Button>
+            )}
+            {isAdmin && approval?.status === "APPROVED" && (
+              <Button
+                variant="outline"
+                disabled={sendingTelegram}
+                onClick={handleSendTelegram}
+                className="h-10 gap-1.5 border-sky-300 text-sky-700 hover:bg-sky-50"
+              >
+                <Send className="h-4 w-4" />
+                {sendingTelegram ? t.common.loading : t.reports.sendToTelegram}
               </Button>
             )}
           </div>
@@ -338,7 +384,7 @@ function DailyCollectionsInner() {
         {pendingRows.length > 0 && (
           <Card className="border-amber-200 bg-amber-50/50">
             <CardContent className="p-3 text-xs">
-              <p className="font-bold text-amber-900 mb-1.5">
+              <p className="mb-1.5 font-bold text-amber-900">
                 {t.collections.pendingUsersTitle} ({pendingRows.length}):
               </p>
               <div className="flex flex-wrap gap-1.5">
@@ -407,7 +453,7 @@ function DailyCollectionsInner() {
                     className="h-10"
                   />
                 </div>
-                <div className="sm:col-span-4 flex gap-2">
+                <div className="flex gap-2 sm:col-span-4">
                   <Button type="submit">{t.common.save}</Button>
                   <Button type="button" variant="outline" onClick={() => setShowManual(false)}>
                     {t.common.cancel}
@@ -477,18 +523,19 @@ function DailyCollectionsInner() {
           )}
         </div>
 
-        {/* Mobile Cards View */}
-        <div className="grid gap-3 lg:hidden">
+        {/* Mobile & Tablet Cards View (< lg) */}
+        <div className="grid gap-3 sm:grid-cols-2 lg:hidden">
           {loading ? (
             <p className="text-sm text-slate-500">{t.common.loading}</p>
           ) : filteredSchedules.length === 0 ? (
-            <Card>
+            <Card className="sm:col-span-2">
               <CardContent className="p-6 text-center text-sm text-slate-500">{t.common.noData}</CardContent>
             </Card>
           ) : (
             filteredSchedules.map((s) => {
               const cust = Array.isArray(s.customers) ? s.customers[0] : s.customers;
               const loan = Array.isArray(s.loans) ? s.loans[0] : s.loans;
+              const isLastDay = loan && s.day_number === loan.duration_days;
               return (
                 <Card key={s.id} className={s.status === "MISSED" ? "border-rose-300 bg-rose-50/40" : ""}>
                   <CardContent className="space-y-3 p-3.5">
@@ -502,10 +549,25 @@ function DailyCollectionsInner() {
                         </Link>
                         <p className="font-mono text-xs text-slate-500">
                           {loan?.loan_code} • Day {s.day_number}/{loan?.duration_days}
+                          {isLastDay && (
+                            <span className="ml-1 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                              {lang === "mr" ? "शेवटचा दिवस" : "Final Day"}
+                            </span>
+                          )}
                         </p>
                       </div>
                       <StatusBadge status={s.status} />
                     </div>
+
+                    {s.reconciliation?.isMismatch && (
+                      <div className="flex items-center gap-1 rounded bg-rose-100 px-2 py-1 text-[11px] font-semibold text-rose-800">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {lang === "mr" ? "विसंगती:" : "Mismatch:"} {s.reconciliation.differenceRupees >= 0 ? "+" : ""}
+                          {formatINR(s.reconciliation.differenceRupees)}
+                        </span>
+                      </div>
+                    )}
 
                     <div className="flex justify-between rounded bg-slate-50 px-2.5 py-1.5 text-xs">
                       <span>
@@ -533,7 +595,7 @@ function DailyCollectionsInner() {
                           className="h-10 px-3"
                           onClick={() => handleSaveSingle(s)}
                         >
-                          <Check className="h-4 w-4 mr-1" />
+                          <Check className="mr-1 h-4 w-4" />
                           {t.collections.saveEntry}
                         </Button>
                         <Button
@@ -586,6 +648,7 @@ function DailyCollectionsInner() {
                   filteredSchedules.map((s) => {
                     const cust = Array.isArray(s.customers) ? s.customers[0] : s.customers;
                     const loan = Array.isArray(s.loans) ? s.loans[0] : s.loans;
+                    const isLastDay = loan && s.day_number === loan.duration_days;
                     return (
                       <tr
                         key={s.id}
@@ -598,13 +661,26 @@ function DailyCollectionsInner() {
                           >
                             {cust?.full_name ?? "-"}
                           </Link>
-                          <div className="font-mono text-[11px] text-slate-500">{cust?.customer_code}</div>
+                          <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-500">
+                            <span>{cust?.customer_code}</span>
+                            {s.reconciliation?.isMismatch && (
+                              <span className="rounded bg-rose-100 px-1 py-0.5 font-sans text-[10px] font-bold text-rose-800">
+                                Diff: {s.reconciliation.differenceRupees >= 0 ? "+" : ""}
+                                {formatINR(s.reconciliation.differenceRupees)}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-3 py-2.5 font-mono font-semibold text-primary">
                           {loan?.loan_code}
                         </td>
                         <td className="px-3 py-2.5">
                           {s.day_number} / {loan?.duration_days}
+                          {isLastDay && (
+                            <span className="ml-1.5 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                              {lang === "mr" ? "शेवटचा" : "Last"}
+                            </span>
+                          )}
                         </td>
                         <td className="px-3 py-2.5">{formatINR(s.expected_amount)}</td>
                         <td className="px-3 py-2.5 font-bold text-emerald-700">
@@ -631,7 +707,7 @@ function DailyCollectionsInner() {
                               <Button
                                 size="sm"
                                 variant="success"
-                                className="h-8 px-2.5 text-xs gap-1"
+                                className="h-8 gap-1 px-2.5 text-xs"
                                 onClick={() => handleSaveSingle(s)}
                               >
                                 <Check className="h-3 w-3" />
@@ -640,7 +716,7 @@ function DailyCollectionsInner() {
                               <Button
                                 size="sm"
                                 variant="destructive"
-                                className="h-8 px-2.5 text-xs gap-1"
+                                className="h-8 gap-1 px-2.5 text-xs"
                                 onClick={() => handleSaveSingle(s, 0)}
                               >
                                 <XCircle className="h-3 w-3" />

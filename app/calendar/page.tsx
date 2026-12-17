@@ -11,7 +11,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { getTodayIST, formatDateDDMMYYYY } from "@/lib/calculations/date";
 import { formatINR } from "@/lib/calculations/money";
 import type { Customer } from "@/types/database";
-import { CheckCircle2, Users } from "lucide-react";
+import { Award, CheckCircle2, Users, XCircle } from "lucide-react";
 
 interface CalendarSched {
   id: string;
@@ -21,17 +21,23 @@ interface CalendarSched {
   expected_amount: number;
   actual_received_amount: number;
   status: string;
-  loans?: { loan_code: string; term_number?: number };
+  loans?: { loan_code: string; term_number?: number; status?: string };
   customers?: { customer_code: string; full_name: string };
 }
 
 interface CalendarClosure {
   id: string;
   loan_id: string;
+  customer_id: string;
   closure_type: string;
   closure_date: string;
-  loans?: { loan_code: string };
-  customers?: { full_name: string };
+  loans?: {
+    loan_code: string;
+    principal_amount?: number;
+    total_actual_received?: number;
+    remaining_contractual_repayment?: number;
+  };
+  customers?: { full_name: string; customer_code?: string };
 }
 
 interface CalendarApproval {
@@ -95,7 +101,8 @@ export default function CalendarPage() {
     const dayClosures = closures.filter((c) => c.closure_date === iso);
     const approval = approvalMap.get(iso);
 
-    const receivedUsersCount = dayScheds.filter((s) => Number(s.actual_received_amount) > 0).length;
+    const paidCount = dayScheds.filter((s) => Number(s.actual_received_amount) > 0).length;
+    const unpaidCount = dayScheds.filter((s) => Number(s.actual_received_amount) === 0).length;
     const totalDueCount = dayScheds.length;
     const totalRec = dayScheds.reduce((a, s) => a + Number(s.actual_received_amount), 0);
 
@@ -106,7 +113,7 @@ export default function CalendarPage() {
       colorClass = "bg-rose-50 border-rose-400";
     } else if (dayScheds.some((s) => s.status === "PARTIALLY_PAID")) {
       colorClass = "bg-amber-50 border-amber-400";
-    } else if (totalDueCount > 0 && receivedUsersCount === totalDueCount) {
+    } else if (totalDueCount > 0 && paidCount === totalDueCount) {
       colorClass = "bg-emerald-50 border-emerald-400";
     } else if (totalDueCount > 0) {
       colorClass = "bg-slate-100 border-slate-300";
@@ -117,17 +124,25 @@ export default function CalendarPage() {
       dayNum: i + 1,
       dayScheds,
       dayClosures,
-      receivedUsersCount,
+      paidCount,
+      unpaidCount,
       totalDueCount,
+      completedCount: dayClosures.length,
       totalRec,
       isApproved: approval?.status === "APPROVED",
       colorClass,
     };
   });
 
-  const selectedDayRows = schedules.filter((s) => s.scheduled_date === selectedDate);
-  const selectedDayReceivedCount = selectedDayRows.filter(
+  const selectedDayRows = schedules.filter(
+    (s) => s.scheduled_date === selectedDate && s.status !== "CANCELLED"
+  );
+  const selectedDayClosures = closures.filter((c) => c.closure_date === selectedDate);
+  const selectedDayPaidCount = selectedDayRows.filter(
     (s) => Number(s.actual_received_amount) > 0
+  ).length;
+  const selectedDayUnpaidCount = selectedDayRows.filter(
+    (s) => Number(s.actual_received_amount) === 0
   ).length;
   const selectedDayTotalCollected = selectedDayRows.reduce(
     (a, s) => a + Number(s.actual_received_amount),
@@ -191,11 +206,14 @@ export default function CalendarPage() {
           <span className="rounded border border-slate-300 bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
             {t.calendar.legendPending}
           </span>
+          <span className="rounded border border-sky-400 bg-sky-50 px-2 py-0.5 font-medium text-sky-800">
+            {t.calendar.legendClosure}
+          </span>
         </div>
 
         {/* Month Grid */}
         <Card>
-          <CardContent className="p-3 sm:p-4">
+          <CardContent className="p-2.5 sm:p-4">
             {loading ? (
               <p className="text-sm text-slate-500">{t.common.loading}</p>
             ) : (
@@ -205,26 +223,41 @@ export default function CalendarPage() {
                     type="button"
                     key={cell.iso}
                     onClick={() => setSelectedDate(cell.iso)}
-                    className={`flex min-h-[84px] flex-col justify-between rounded-lg border p-2 text-left transition ${cell.colorClass} ${
+                    className={`flex min-h-[96px] flex-col justify-between rounded-lg border p-2 text-left transition ${cell.colorClass} ${
                       selectedDate === cell.iso ? "ring-2 ring-primary" : ""
                     }`}
                   >
                     <div className="flex items-center justify-between text-xs font-bold">
                       <span>{cell.dayNum}</span>
-                      {cell.isApproved && (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                      )}
+                      <div className="flex items-center gap-1">
+                        {cell.completedCount > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-sky-600 px-1 py-0.5 text-[9px] font-bold text-white">
+                            <Award className="h-2.5 w-2.5" />
+                            {cell.completedCount}
+                          </span>
+                        )}
+                        {cell.isApproved && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />}
+                      </div>
                     </div>
 
-                    <div className="space-y-0.5 text-[11px]">
+                    <div className="space-y-0.5 text-[10px] sm:text-[11px]">
                       {cell.totalDueCount > 0 && (
-                        <p className="flex items-center gap-1 font-semibold text-slate-700">
-                          <Users className="h-3 w-3 shrink-0" />
-                          <span>
-                            {cell.receivedUsersCount}/{cell.totalDueCount}{" "}
-                            {lang === "mr" ? "जमा" : "recvd"}
-                          </span>
-                        </p>
+                        <>
+                          <p className="flex items-center gap-1 font-semibold text-emerald-800">
+                            <Users className="h-3 w-3 shrink-0" />
+                            <span>
+                              {lang === "mr" ? "जमा" : "Paid"}: {cell.paidCount}/{cell.totalDueCount}
+                            </span>
+                          </p>
+                          {cell.unpaidCount > 0 && (
+                            <p className="flex items-center gap-1 font-semibold text-rose-700">
+                              <XCircle className="h-3 w-3 shrink-0" />
+                              <span>
+                                {lang === "mr" ? "बाकी" : "Unpaid"}: {cell.unpaidCount}
+                              </span>
+                            </p>
+                          )}
+                        </>
                       )}
                       {cell.totalRec > 0 && (
                         <p className="font-bold text-emerald-700">{formatINR(cell.totalRec)}</p>
@@ -237,14 +270,60 @@ export default function CalendarPage() {
           </CardContent>
         </Card>
 
+        {/* Loans Completed / Preclosed on Selected Date */}
+        {selectedDayClosures.length > 0 && (
+          <Card className="border-2 border-sky-300 bg-sky-50/50">
+            <CardHeader className="pb-2">
+              <CardTitle className="flex items-center gap-2 text-base text-sky-950">
+                <Award className="h-5 w-5 text-sky-600" />
+                {formatDateDDMMYYYY(selectedDate)} —{" "}
+                {lang === "mr"
+                  ? `पूर्ण / बंद झालेली कर्जे (${selectedDayClosures.length})`
+                  : `Loans Completed / Closed (${selectedDayClosures.length})`}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {selectedDayClosures.map((c) => {
+                const cust = Array.isArray(c.customers) ? c.customers[0] : c.customers;
+                const loan = Array.isArray(c.loans) ? c.loans[0] : c.loans;
+                return (
+                  <Link
+                    key={c.id}
+                    href={`/loans?customerId=${c.customer_id}&loanId=${c.loan_id}`}
+                    className="flex items-center justify-between rounded-md border border-sky-200 bg-white p-3 hover:border-sky-400"
+                  >
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">{cust?.full_name ?? "-"}</p>
+                      <p className="font-mono text-xs text-primary">{loan?.loan_code ?? "-"}</p>
+                    </div>
+                    <span className="rounded bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">
+                      {c.closure_type}
+                    </span>
+                  </Link>
+                );
+              })}
+            </CardContent>
+          </Card>
+        )}
+
         {/* Selected Date Detail */}
         <Card>
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
             <div>
               <CardTitle className="text-base">
                 {formatDateDDMMYYYY(selectedDate)} —{" "}
-                {selectedDayReceivedCount}/{selectedDayRows.length} {t.calendar.usersReceivedLabel} (
-                {formatINR(selectedDayTotalCollected)})
+                <span className="text-emerald-700">
+                  {lang === "mr" ? "जमा" : "Paid"}: {selectedDayPaidCount}
+                </span>{" "}
+                |{" "}
+                <span className="text-rose-700">
+                  {lang === "mr" ? "अप्राप्त/बाकी" : "Unpaid"}: {selectedDayUnpaidCount}
+                </span>{" "}
+                |{" "}
+                <span className="text-sky-700">
+                  {lang === "mr" ? "पूर्ण कर्जे" : "Done"}: {selectedDayClosures.length}
+                </span>{" "}
+                ({formatINR(selectedDayTotalCollected)})
               </CardTitle>
             </div>
             <Link href={`/collections?date=${selectedDate}`}>
@@ -273,11 +352,11 @@ export default function CalendarPage() {
                   </tr>
                 ) : (
                   selectedDayRows.map((row) => (
-                    <tr key={row.id}>
+                    <tr key={row.id} className={row.status === "MISSED" ? "bg-rose-50/50" : ""}>
                       <td className="px-4 py-2.5 font-medium">
                         <Link
                           href={`/loans?customerId=${row.customer_id}&loanId=${row.loan_id}`}
-                          className="hover:underline font-semibold"
+                          className="font-semibold hover:underline"
                         >
                           {row.customers?.full_name}
                         </Link>

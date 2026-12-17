@@ -32,6 +32,7 @@ export const createCustomerSchema = z.object({
   total_repayment: positiveAmountSchema.optional(),
   start_date: isoDateSchema.optional(),
   historical_received: nonNegativeAmountSchema.optional().default(0),
+  mark_paid_from_start: z.boolean().optional().default(true),
 });
 
 export const updateCustomerSchema = z.object({
@@ -74,7 +75,34 @@ export const createLoanSchema = z.object({
   total_repayment: positiveAmountSchema.optional(),
   start_date: isoDateSchema,
   historical_received: nonNegativeAmountSchema.optional().default(0),
+  mark_paid_from_start: z.boolean().optional().default(true),
   notes: z.string().trim().max(500).optional().nullable(),
+});
+
+export const editLoanAndCustomerSchema = z.object({
+  customer_name: z.string().trim().min(2).max(150).optional(),
+  principal_amount: positiveAmountSchema.optional(),
+  total_contractual_repayment: positiveAmountSchema.optional(),
+  daily_installment: positiveAmountSchema.optional(),
+  duration_days: z.number().int().positive().max(3650).optional(),
+  notes: z.string().trim().max(500).optional().nullable(),
+  reason: z.string().trim().max(500).optional().default("Admin edited details"),
+});
+
+export const telegramSendSchema = z.object({
+  from: isoDateSchema,
+  to: isoDateSchema.optional(),
+  scope: z.enum(["all", "user"]).optional().default("all"),
+  customer_id: z.string().uuid().optional().nullable(),
+  loan_id: z.string().uuid().optional().nullable(),
+  lang: z.enum(["mr", "en"]).optional().default("mr"),
+});
+
+export const telegramSettingsSchema = z.object({
+  bot_token: z.string().trim().max(250).optional().nullable(),
+  chat_id: z.string().trim().max(100).optional().nullable(),
+  send_on_approval: z.boolean().optional().default(true),
+  is_active: z.boolean().optional().default(true),
 });
 
 export const upsertDailyEntrySchema = z.object({

@@ -5,16 +5,18 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { useLanguage } from "@/lib/i18n/context";
+import { useAuth } from "@/components/AuthProvider";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatINR } from "@/lib/calculations/money";
 import { addDaysISO, formatDateDDMMYYYY, getTodayIST } from "@/lib/calculations/date";
 import type {
+  DashboardCompletedLoanItem,
   DashboardKPIs,
+  DashboardMismatchItem,
   DashboardNotReceivedItem,
   DashboardUnapprovedDay,
-  Profile,
 } from "@/types/database";
 import {
   Landmark,
@@ -26,6 +28,8 @@ import {
   X,
   ArrowRight,
   Layers,
+  Award,
+  RefreshCw,
 } from "lucide-react";
 
 interface DailyTrendRow {
@@ -36,6 +40,7 @@ interface DailyTrendRow {
 
 export default function DashboardPage() {
   const { lang, t } = useLanguage();
+  const { profile } = useAuth();
   const router = useRouter();
   const todayIST = getTodayIST();
   const [fromDate, setFromDate] = useState(addDaysISO(todayIST, -13));
@@ -43,28 +48,28 @@ export default function DashboardPage() {
   const [kpis, setKpis] = useState<DashboardKPIs | null>(null);
   const [notReceivedItems, setNotReceivedItems] = useState<DashboardNotReceivedItem[]>([]);
   const [unapprovedDays, setUnapprovedDays] = useState<DashboardUnapprovedDay[]>([]);
+  const [completedLoansList, setCompletedLoansList] = useState<DashboardCompletedLoanItem[]>([]);
+  const [mismatchLoans, setMismatchLoans] = useState<DashboardMismatchItem[]>([]);
   const [trends, setTrends] = useState<DailyTrendRow[]>([]);
-  const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [showUnapprovedPopup, setShowUnapprovedPopup] = useState(true);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
     try {
-      const [dashRes, meRes] = await Promise.all([
-        fetch(`/api/dashboard?from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}`),
-        fetch("/api/auth/me"),
-      ]);
+      const dashRes = await fetch(
+        `/api/dashboard?from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}`
+      );
       if (dashRes.ok) {
         const data = await dashRes.json();
         setKpis(data.kpis);
         setNotReceivedItems(data.notReceivedItems ?? []);
         setUnapprovedDays(data.unapprovedDays ?? []);
+        setCompletedLoansList(data.completedLoansList ?? []);
+        setMismatchLoans(data.mismatchLoans ?? []);
         setTrends(data.dailyTrends ?? []);
-      }
-      if (meRes.ok) {
-        const me = await meRes.json();
-        setProfile(me.profile);
       }
     } finally {
       setLoading(false);
@@ -75,8 +80,37 @@ export default function DashboardPage() {
     loadDashboard();
   }, [loadDashboard]);
 
+  const handleSyncFromStart = async () => {
+    setSyncing(true);
+    setSyncMessage(null);
+    try {
+      const res = await fetch("/api/collections/backfill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ up_to_date: todayIST, auto_approve_dates: false }),
+      });
+      const data = await res.json();
+      if (res.ok && data.result) {
+        setSyncMessage(
+          lang === "mr"
+            ? `सिंक पूर्ण: ${data.result.paymentsInserted} पेमेंट्स नोंदवली, ${data.result.loansClosed} कर्जे पूर्ण बंद.`
+            : `Synced: ${data.result.paymentsInserted} payments marked paid, ${data.result.loansClosed} loans closed.`
+        );
+        await loadDashboard();
+      }
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const isAdmin = profile?.role === "ADMIN";
   const maxTrend = Math.max(1, ...trends.map((d) => Math.max(d.expected, d.actual)));
+
+  const closureBadgeLabel = (type: DashboardCompletedLoanItem["closure_type"]) => {
+    if (type === "PRECLOSURE") return lang === "mr" ? "मुदतपूर्व बंद" : "Preclosure";
+    if (type === "FULL_RECOVERY") return lang === "mr" ? "पूर्ण वसुली" : "Full Recovery";
+    return lang === "mr" ? "कालावधी पूर्ण" : "Tenure Completed";
+  };
 
   return (
     <AppShell>
@@ -92,14 +126,14 @@ export default function DashboardPage() {
               type="date"
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
-              className="h-9 w-[138px] text-xs"
+              className="h-9 w-[134px] text-xs"
             />
             <span className="text-xs text-slate-500">-</span>
             <Input
               type="date"
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
-              className="h-9 w-[138px] text-xs"
+              className="h-9 w-[134px] text-xs"
             />
             <Button size="sm" variant="outline" onClick={loadDashboard} className="h-9">
               {t.common.filter}
@@ -129,14 +163,16 @@ export default function DashboardPage() {
                 {t.dashboard.viewAndApprove} ({formatDateDDMMYYYY(unapprovedDays[0].date)})
                 <ArrowRight className="h-3.5 w-3.5" />
               </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setShowUnapprovedPopup(true)}
-              >
+              <Button size="sm" variant="outline" onClick={() => setShowUnapprovedPopup(true)}>
                 {lang === "mr" ? "सर्व पहा" : "View All"}
               </Button>
             </div>
+          </div>
+        )}
+
+        {syncMessage && (
+          <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
+            {syncMessage}
           </div>
         )}
 
@@ -168,6 +204,18 @@ export default function DashboardPage() {
               {t.nav.plans}
             </Button>
           </Link>
+          {isAdmin && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={syncing}
+              onClick={handleSyncFromStart}
+              className="col-span-2 h-10 gap-1.5 sm:col-span-1 sm:w-auto"
+            >
+              <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+              {t.dashboard.syncFromStart}
+            </Button>
+          )}
         </div>
 
         {/* KPI Grid */}
@@ -215,19 +263,112 @@ export default function DashboardPage() {
                 icon={<CalendarCheck className="h-4 w-4 text-primary" />}
               />
               <KpiCard
-                title={t.dashboard.totalLoansCount}
-                value={String(kpis.totalLoansCount)}
-                sub={`${t.dashboard.openLoans}: ${kpis.openLoansCount}`}
-                icon={<Landmark className="h-4 w-4 text-slate-600" />}
+                title={t.dashboard.completedAndPreclosed}
+                value={`${kpis.completedLoans + kpis.preclosedLoans}`}
+                sub={`${lang === "mr" ? "आज पूर्ण" : "Finished today"}: ${kpis.todayCompletedCount}`}
+                tone={kpis.todayCompletedCount > 0 ? "success" : "neutral"}
+                icon={<Award className="h-4 w-4 text-sky-600" />}
               />
               <KpiCard
-                title={t.dashboard.notReceivedHighlight}
-                value={String(kpis.notReceivedTotalCount)}
+                title={lang === "mr" ? "अप्राप्त / फरक" : "Missed / Mismatches"}
+                value={`${kpis.notReceivedTotalCount} / ${kpis.mismatchCount}`}
                 sub={`${lang === "mr" ? "आज अप्राप्त" : "Not received today"}: ${kpis.notReceivedTodayCount}`}
-                tone={kpis.notReceivedTotalCount > 0 ? "danger" : "neutral"}
+                tone={kpis.notReceivedTotalCount > 0 || kpis.mismatchCount > 0 ? "danger" : "neutral"}
                 icon={<AlertTriangle className="h-4 w-4 text-rose-600" />}
               />
             </div>
+
+            {/* Completed / Loan Repayment Done Card */}
+            {completedLoansList.length > 0 && (
+              <Card className="border-2 border-sky-300 bg-sky-50/50">
+                <CardHeader className="pb-2">
+                  <CardTitle className="flex items-center gap-2 text-base text-sky-950">
+                    <Award className="h-5 w-5 text-sky-600" />
+                    {t.dashboard.completedLoansTitle} ({completedLoansList.length})
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {completedLoansList.map((item) => (
+                      <Link
+                        key={item.loan_id}
+                        href={`/loans?customerId=${item.customer_id}&loanId=${item.loan_id}`}
+                        className="flex items-center justify-between rounded-md border border-sky-200 bg-white p-3 transition hover:border-sky-400"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-bold text-slate-900">
+                            {item.customer_name}
+                          </p>
+                          <p className="text-xs text-slate-500">
+                            {item.loan_code} • {formatDateDDMMYYYY(item.closed_date)}
+                          </p>
+                        </div>
+                        <div className="ml-2 shrink-0 text-right">
+                          <span className="inline-block rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                            {closureBadgeLabel(item.closure_type)}
+                          </span>
+                          <p className="mt-0.5 text-xs font-semibold text-slate-700">
+                            {formatINR(item.total_actual_received)}
+                          </p>
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            {/* Reconciliation Mismatches Card (Days × Daily != Total Paid) */}
+            {mismatchLoans.length > 0 && (
+              <Card className="border-2 border-amber-400 bg-amber-50/50">
+                <CardHeader className="pb-2">
+                  <CardTitle className="flex items-center gap-2 text-base text-amber-950">
+                    <AlertTriangle className="h-5 w-5 text-amber-700" />
+                    {t.dashboard.mismatchTitle} ({mismatchLoans.length})
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {mismatchLoans.map((m) => (
+                      <Link
+                        key={m.loan_id}
+                        href={`/loans?customerId=${m.customer_id}&loanId=${m.loan_id}`}
+                        className={`flex items-center justify-between rounded-md border bg-white p-3 transition ${
+                          m.severity === "SHORT"
+                            ? "border-rose-300 hover:border-rose-500"
+                            : "border-amber-300 hover:border-amber-500"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-bold text-slate-900">
+                            {m.customer_name}
+                          </p>
+                          <p className="text-[11px] text-slate-600">
+                            {m.loan_code} • {m.days_completed}d × {formatINR(m.daily_installment)} ={" "}
+                            {formatINR(m.expected_by_days)}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {lang === "mr" ? "एकूण जमा" : "Paid"}: {formatINR(m.total_actual_received)}
+                          </p>
+                        </div>
+                        <div className="ml-2 shrink-0 text-right">
+                          <span
+                            className={`inline-block rounded px-2 py-0.5 text-xs font-bold ${
+                              m.severity === "SHORT"
+                                ? "bg-rose-100 text-rose-800"
+                                : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            {m.difference >= 0 ? "+" : ""}
+                            {formatINR(m.difference)}
+                          </span>
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
 
             {/* Highlighted Not Received Collections */}
             {notReceivedItems.length > 0 && (
@@ -254,7 +395,7 @@ export default function DashboardPage() {
                             {item.loan_code} • {formatDateDDMMYYYY(item.scheduled_date)}
                           </p>
                         </div>
-                        <div className="text-right shrink-0 ml-2">
+                        <div className="ml-2 shrink-0 text-right">
                           <span className="inline-block rounded bg-rose-100 px-2 py-0.5 text-xs font-bold text-rose-700">
                             ₹0 / {formatINR(item.expected_amount)}
                           </span>
@@ -311,7 +452,7 @@ export default function DashboardPage() {
       {/* Unapproved Daily Collection Popup Modal */}
       {showUnapprovedPopup && unapprovedDays.length > 0 && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-xl bg-white shadow-2xl overflow-hidden">
+          <div className="w-full max-w-md overflow-hidden rounded-xl bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b bg-amber-50 px-4 py-3">
               <div className="flex items-center gap-2">
                 <CalendarCheck className="h-5 w-5 text-amber-700" />

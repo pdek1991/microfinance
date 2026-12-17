@@ -3,10 +3,10 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { useLanguage } from "@/lib/i18n/context";
+import { useAuth } from "@/components/AuthProvider";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select } from "@/components/ui/input";
 import { formatISTDateTime } from "@/lib/calculations/date";
-import type { Profile } from "@/types/database";
 import { ShieldAlert } from "lucide-react";
 
 interface AuditLogRow {
@@ -23,22 +23,15 @@ interface AuditLogRow {
 
 export default function AuditLogsPage() {
   const { lang, t } = useLanguage();
+  const { profile, loading: authLoading } = useAuth();
   const [entityType, setEntityType] = useState("ALL");
   const [logs, setLogs] = useState<AuditLogRow[]>([]);
-  const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
 
   const loadLogs = useCallback(async () => {
     setLoading(true);
     try {
-      const [meRes, logsRes] = await Promise.all([
-        fetch("/api/auth/me"),
-        fetch(`/api/audit-logs?entityType=${encodeURIComponent(entityType)}`),
-      ]);
-      if (meRes.ok) {
-        const me = await meRes.json();
-        setProfile(me.profile);
-      }
+      const logsRes = await fetch(`/api/audit-logs?entityType=${encodeURIComponent(entityType)}`);
       if (logsRes.ok) {
         const data = await logsRes.json();
         setLogs(data.logs ?? []);
@@ -52,7 +45,7 @@ export default function AuditLogsPage() {
     loadLogs();
   }, [loadLogs]);
 
-  if (!loading && profile && profile.role !== "ADMIN") {
+  if (!authLoading && profile && profile.role !== "ADMIN") {
     return (
       <AppShell>
         <Card className="border-rose-200 bg-rose-50 max-w-lg">

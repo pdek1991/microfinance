@@ -4,6 +4,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { addDaysISO, getTodayIST } from "@/lib/calculations/date";
 import { markMissedSchema } from "@/lib/validation/schemas";
 import { apiErrorResponse } from "@/lib/api/response";
+import { fetchAllRows } from "@/lib/supabase/paginate";
+import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
 
 export async function GET(request: NextRequest) {
   try {
@@ -21,47 +23,61 @@ export async function GET(request: NextRequest) {
       p_actor_id: null,
     });
 
-    let query = admin
-      .from("collection_schedules")
-      .select(
-        "*, loans(id, loan_code, term_number, plan_name_snapshot, status, daily_installment, duration_days, start_date, expected_end_date, total_contractual_repayment, total_actual_received, remaining_contractual_repayment), customers(id, customer_code, full_name, mobile_number)"
-      )
-      .eq("scheduled_date", date)
-      .order("created_at", { ascending: true });
-
-    if (loanId) query = query.eq("loan_id", loanId);
-    if (customerId) query = query.eq("customer_id", customerId);
-
-    const [schedRes, approvalRes, activeLoansRes] = await Promise.all([
-      query,
+    const [schedules, approvalRes, activeLoans] = await Promise.all([
+      fetchAllRows(() => {
+        let query = admin
+          .from("collection_schedules")
+          .select(
+            "*, loans(id, loan_code, term_number, plan_name_snapshot, status, principal_amount, daily_installment, duration_days, start_date, expected_end_date, closed_date, total_contractual_repayment, total_actual_received, total_approved_adjustments, remaining_contractual_repayment), customers(id, customer_code, full_name, mobile_number)"
+          )
+          .eq("scheduled_date", date)
+          .order("created_at", { ascending: true });
+        if (loanId) query = query.eq("loan_id", loanId);
+        if (customerId) query = query.eq("customer_id", customerId);
+        return query;
+      }),
       admin
         .from("daily_collection_approvals")
         .select("*")
         .eq("collection_date", date)
         .maybeSingle(),
-      admin
-        .from("loans")
-        .select(
-          "id, loan_code, term_number, plan_name_snapshot, daily_installment, remaining_contractual_repayment, start_date, expected_end_date, status, customers(id, customer_code, full_name)"
-        )
-        .eq("status", "ACTIVE")
-        .order("created_at", { ascending: false }),
+      fetchAllRows(() =>
+        admin
+          .from("loans")
+          .select(
+            "id, loan_code, term_number, plan_name_snapshot, daily_installment, remaining_contractual_repayment, start_date, expected_end_date, status, customers(id, customer_code, full_name)"
+          )
+          .eq("status", "ACTIVE")
+          .order("created_at", { ascending: false })
+      ),
     ]);
 
-    if (schedRes.error) throw new Error(`DATABASE_ERROR: ${schedRes.error.message}`);
+    const enrichedSchedules = schedules.map((s) => {
+      const lObj = Array.isArray(s.loans) ? s.loans[0] : s.loans;
+      return {
+        ...s,
+        reconciliation: lObj ? calculateLoanReconciliation(lObj, todayIST) : null,
+      };
+    });
 
-    const schedules = schedRes.data ?? [];
-
-    // Also compute recent unapproved dates (up to todayIST)
-    const lookbackStart = addDaysISO(todayIST, -30);
-    const [{ data: recentScheds }, { data: approvals }] = await Promise.all([
-      admin
-        .from("collection_schedules")
-        .select("scheduled_date, status, expected_amount, actual_received_amount, loans!inner(status)")
-        .gte("scheduled_date", lookbackStart)
-        .lte("scheduled_date", todayIST)
-        .eq("loans.status", "ACTIVE")
-        .neq("status", "CANCELLED"),
+    // Compute recent unapproved dates (last 90 days up to todayIST, paginated)
+    const lookbackStart = addDaysISO(todayIST, -90);
+    const [recentScheds, approvalsRes] = await Promise.all([
+      fetchAllRows<{
+        scheduled_date: string;
+        status: string;
+        expected_amount: number;
+        actual_received_amount: number;
+      }>(() =>
+        admin
+          .from("collection_schedules")
+          .select("id, scheduled_date, status, expected_amount, actual_received_amount, loans!inner(status)")
+          .gte("scheduled_date", lookbackStart)
+          .lte("scheduled_date", todayIST)
+          .eq("loans.status", "ACTIVE")
+          .neq("status", "CANCELLED")
+          .order("id", { ascending: true })
+      ),
       admin
         .from("daily_collection_approvals")
         .select("collection_date, status")
@@ -70,11 +86,13 @@ export async function GET(request: NextRequest) {
     ]);
 
     const approvedSet = new Set(
-      (approvals ?? []).filter((a) => a.status === "APPROVED").map((a) => a.collection_date)
+      (approvalsRes.data ?? [])
+        .filter((a) => a.status === "APPROVED")
+        .map((a) => a.collection_date)
     );
 
     const unapprovedMap = new Map<string, { date: string; activeCount: number; expectedTotal: number }>();
-    for (const r of recentScheds ?? []) {
+    for (const r of recentScheds) {
       if (approvedSet.has(r.scheduled_date)) continue;
       if (r.scheduled_date < todayIST && r.status !== "PENDING") continue;
       const cur = unapprovedMap.get(r.scheduled_date) ?? {
@@ -94,9 +112,9 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       date,
       todayIST,
-      schedules,
+      schedules: enrichedSchedules,
       approval: approvalRes.data ?? null,
-      activeLoans: activeLoansRes.data ?? [],
+      activeLoans,
       unapprovedDates,
     });
   } catch (err) {

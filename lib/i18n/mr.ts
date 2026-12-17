@@ -105,6 +105,9 @@ export const mr: TranslationDictionary = {
     recordCollection: "दैनिक वसुली",
     newCustomer: "नवीन ग्राहक / कर्ज",
     generateSchedules: "वेळापत्रक सिंक करा",
+    completedLoansTitle: "कर्ज परतफेड पूर्ण / बंद झालेली कर्जे",
+    mismatchTitle: "जुळणी विसंगती (दिवस × दैनिक हप्ता ≠ जमा रक्कम)",
+    syncFromStart: "सुरुवातीपासून जमा नोंदवा",
   },
   customers: {
     title: "ग्राहक",
@@ -214,7 +217,9 @@ export const mr: TranslationDictionary = {
     principalDisbursement: "मुद्दल वितरण अहवाल",
     preclosureRenewal: "कर्ज समाप्ती अहवाल",
     customerLedger: "ग्राहक दैनिक वसुली अहवाल",
+    allUsersLedger: "सर्व ग्राहक दैनिक व्यवहार तपशील (रंगीत PDF)",
     selectReportType: "अहवाल प्रकार",
+    sendToTelegram: "Telegram वर PDF पाठवा",
   },
   audit: {
     title: "ऑडिट नोंदी",

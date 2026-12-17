@@ -3,20 +3,21 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { useLanguage } from "@/lib/i18n/context";
+import { useAuth } from "@/components/AuthProvider";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { StatusBadge } from "@/components/StatusBadge";
 import { formatINR } from "@/lib/calculations/money";
-import type { LoanPlan, Profile } from "@/types/database";
+import type { LoanPlan } from "@/types/database";
 import { Plus } from "lucide-react";
 
 const PRESET_DURATIONS = [30, 45, 60] as const;
 
 export default function LoanPlansPage() {
   const { lang, t } = useLanguage();
+  const { profile } = useAuth();
   const [plans, setPlans] = useState<LoanPlan[]>([]);
-  const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
 
@@ -32,17 +33,10 @@ export default function LoanPlansPage() {
   const loadPlans = useCallback(async () => {
     setLoading(true);
     try {
-      const [plansRes, meRes] = await Promise.all([
-        fetch("/api/loan-plans"),
-        fetch("/api/auth/me"),
-      ]);
+      const plansRes = await fetch("/api/loan-plans");
       if (plansRes.ok) {
         const data = await plansRes.json();
         setPlans(data.plans ?? []);
-      }
-      if (meRes.ok) {
-        const me = await meRes.json();
-        setProfile(me.profile);
       }
     } finally {
       setLoading(false);

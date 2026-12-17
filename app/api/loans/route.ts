@@ -3,6 +3,10 @@ import { requireAuthenticatedActor, requireRole } from "@/lib/permissions/roles"
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createLoanSchema } from "@/lib/validation/schemas";
 import { apiErrorResponse } from "@/lib/api/response";
+import { fetchAllRows } from "@/lib/supabase/paginate";
+import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
+import { getTodayIST } from "@/lib/calculations/date";
+import { markNewLoanPaidFromStart, syncTenureCompletions } from "@/lib/collections/backfill";
 
 export async function GET(request: NextRequest) {
   try {
@@ -12,20 +16,23 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get("status") ?? "ALL";
     const customerId = searchParams.get("customerId");
     const q = searchParams.get("q")?.trim() ?? "";
+    const todayIST = getTodayIST();
 
-    let query = admin
-      .from("loans")
-      .select("*, customers(id, customer_code, full_name, mobile_number, address)")
-      .order("term_number", { ascending: false })
-      .order("created_at", { ascending: false });
+    // Ensure tenure-finished loans are synced
+    await syncTenureCompletions(admin, todayIST, null);
 
-    if (status !== "ALL") query = query.eq("status", status);
-    if (customerId) query = query.eq("customer_id", customerId);
+    let loans = await fetchAllRows(() => {
+      let query = admin
+        .from("loans")
+        .select("*, customers(id, customer_code, full_name, mobile_number, address)")
+        .order("term_number", { ascending: false })
+        .order("created_at", { ascending: false });
 
-    const { data, error } = await query;
-    if (error) throw new Error(`DATABASE_ERROR: ${error.message}`);
+      if (status !== "ALL") query = query.eq("status", status);
+      if (customerId) query = query.eq("customer_id", customerId);
+      return query;
+    });
 
-    let loans = data ?? [];
     if (q) {
       const lower = q.toLowerCase();
       loans = loans.filter((l) => {
@@ -45,7 +52,12 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    return NextResponse.json({ loans });
+    const enrichedLoans = loans.map((l) => ({
+      ...l,
+      reconciliation: calculateLoanReconciliation(l, todayIST),
+    }));
+
+    return NextResponse.json({ loans: enrichedLoans });
   } catch (err) {
     return apiErrorResponse(err);
   }
@@ -76,7 +88,22 @@ export async function POST(request: NextRequest) {
       throw new Error(error.message);
     }
 
-    return NextResponse.json({ loan: data }, { status: 201 });
+    let finalLoan = data;
+    if (
+      data?.id &&
+      parsed.mark_paid_from_start !== false &&
+      (parsed.historical_received ?? 0) === 0
+    ) {
+      await markNewLoanPaidFromStart(admin, data.id, actor.userId);
+      const { data: refreshed } = await admin
+        .from("loans")
+        .select("*")
+        .eq("id", data.id)
+        .maybeSingle();
+      if (refreshed) finalLoan = refreshed;
+    }
+
+    return NextResponse.json({ loan: finalLoan }, { status: 201 });
   } catch (err) {
     return apiErrorResponse(err);
   }

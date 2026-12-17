@@ -198,6 +198,36 @@ export interface DashboardUnapprovedDay {
   status: "PENDING";
 }
 
+export interface DashboardCompletedLoanItem {
+  loan_id: string;
+  loan_code: string;
+  customer_id: string;
+  customer_name: string;
+  customer_code: string;
+  status: LoanStatus;
+  closure_type: "FULL_RECOVERY" | "TENURE_COMPLETED" | "PRECLOSURE";
+  closed_date: string;
+  principal_amount: number;
+  total_contractual_repayment: number;
+  total_actual_received: number;
+  remaining_contractual_repayment: number;
+}
+
+export interface DashboardMismatchItem {
+  loan_id: string;
+  loan_code: string;
+  customer_id: string;
+  customer_name: string;
+  customer_code: string;
+  start_date: string;
+  daily_installment: number;
+  days_completed: number;
+  expected_by_days: number;
+  total_actual_received: number;
+  difference: number;
+  severity: "SHORT" | "AHEAD";
+}
+
 export interface DashboardKPIs {
   totalCustomers: number;
   totalLoansCount: number;
@@ -214,4 +244,19 @@ export interface DashboardKPIs {
   notReceivedTodayCount: number;
   notReceivedTotalCount: number;
   partialCount: number;
+  mismatchCount: number;
+  todayCompletedCount: number;
+}
+
+export interface TelegramNotificationLog {
+  id: string;
+  collection_date: string | null;
+  notification_type: string;
+  chat_id: string | null;
+  file_name: string | null;
+  delivery_status: string;
+  telegram_message_id: number | null;
+  error_message: string | null;
+  sent_at: string | null;
+  created_at: string;
 }

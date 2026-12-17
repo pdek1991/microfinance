@@ -5,19 +5,20 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { useLanguage } from "@/lib/i18n/context";
+import { useAuth } from "@/components/AuthProvider";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { StatusBadge } from "@/components/StatusBadge";
 import { formatDateDDMMYYYY, getTodayIST } from "@/lib/calculations/date";
 import { formatINR } from "@/lib/calculations/money";
+import type { LoanReconciliation } from "@/lib/calculations/reconciliation";
 import type {
   CollectionSchedule,
   Customer,
   Loan,
   LoanPlan,
   PaymentTransaction,
-  Profile,
 } from "@/types/database";
 import {
   Printer,
@@ -28,6 +29,8 @@ import {
   Lock,
   RefreshCw,
   ShieldAlert,
+  Pencil,
+  AlertTriangle,
 } from "lucide-react";
 
 interface LoanClosureRow {
@@ -44,15 +47,23 @@ export default function LoanLedgerPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const { lang, t } = useLanguage();
+  const { profile } = useAuth();
 
-  const [loan, setLoan] = useState<(Loan & { customers?: Customer }) | null>(null);
+  const [loan, setLoan] = useState<(Loan & { customers?: Customer; reconciliation?: LoanReconciliation }) | null>(null);
   const [schedules, setSchedules] = useState<CollectionSchedule[]>([]);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
   const [closures, setClosures] = useState<LoanClosureRow[]>([]);
   const [plans, setPlans] = useState<LoanPlan[]>([]);
-  const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err" | "warn"; text: string } | null>(null);
+
+  const [showEditDetails, setShowEditDetails] = useState(false);
+  const [editCustName, setEditCustName] = useState("");
+  const [editPrincipal, setEditPrincipal] = useState("");
+  const [editRepayable, setEditRepayable] = useState("");
+  const [editDaily, setEditDaily] = useState("");
+  const [editDuration, setEditDuration] = useState("");
+  const [editReason, setEditReason] = useState("");
 
   const [payDate, setPayDate] = useState(getTodayIST());
   const [payAmount, setPayAmount] = useState("");
@@ -86,9 +97,8 @@ export default function LoanLedgerPage() {
   const loadLedger = useCallback(async () => {
     setLoading(true);
     try {
-      const [loanRes, meRes, plansRes] = await Promise.all([
+      const [loanRes, plansRes] = await Promise.all([
         fetch(`/api/loans/${id}`),
-        fetch("/api/auth/me"),
         fetch("/api/loan-plans"),
       ]);
       if (loanRes.ok) {
@@ -101,11 +111,15 @@ export default function LoanLedgerPage() {
           setPayAmount(String(data.loan.daily_installment));
           setSettlementAmt(String(data.loan.remaining_contractual_repayment));
           if (data.schedules?.[0]) setOverrideSchedId(data.schedules[0].id);
+          const cust = Array.isArray(data.loan.customers)
+            ? data.loan.customers[0]
+            : data.loan.customers;
+          setEditCustName(cust?.full_name ?? "");
+          setEditPrincipal(String(data.loan.principal_amount));
+          setEditRepayable(String(data.loan.total_contractual_repayment));
+          setEditDaily(String(data.loan.daily_installment));
+          setEditDuration(String(data.loan.duration_days));
         }
-      }
-      if (meRes.ok) {
-        const me = await meRes.json();
-        setProfile(me.profile);
       }
       if (plansRes.ok) {
         const p = await plansRes.json();
@@ -266,6 +280,35 @@ export default function LoanLedgerPage() {
     loadLedger();
   };
 
+  const handleSaveEditDetails = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    const res = await fetch(`/api/loans/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_name: editCustName.trim(),
+        principal_amount: Number(editPrincipal),
+        total_contractual_repayment: Number(editRepayable),
+        daily_installment: Number(editDaily),
+        duration_days: Number.parseInt(editDuration, 10),
+        reason: editReason.trim() || "Admin edited details",
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setFeedback({ type: "err", text: lang === "mr" ? data.message_mr || data.message : data.message });
+      return;
+    }
+    setShowEditDetails(false);
+    setEditReason("");
+    setFeedback({
+      type: "ok",
+      text: lang === "mr" ? "नाव, मुद्दल व परतफेड रक्कम जतन झाली." : "Details updated successfully.",
+    });
+    loadLedger();
+  };
+
   if (loading || !loan) {
     return (
       <AppShell>
@@ -318,6 +361,15 @@ export default function LoanLedgerPage() {
             )}
             {isAdmin && (
               <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setShowEditDetails(!showEditDetails)}
+                  className="gap-1.5"
+                >
+                  <Pencil className="h-4 w-4" />
+                  {lang === "mr" ? "नाव / रक्कम बदला" : "Edit Name / Loan"}
+                </Button>
                 <Button
                   size="sm"
                   variant="secondary"
@@ -400,7 +452,61 @@ export default function LoanLedgerPage() {
               </p>
             </div>
           </CardContent>
+          {loan.reconciliation?.isMismatch && (
+            <div className="mx-4 mb-4 flex items-center gap-2 rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
+              <span>
+                <strong>{lang === "mr" ? "जुळणी विसंगती:" : "Mismatch:"}</strong>{" "}
+                {loan.reconciliation.daysCompleted}d × {formatINR(loan.daily_installment)} ={" "}
+                {formatINR(loan.reconciliation.expectedByDaysRupees)} vs{" "}
+                {formatINR(loan.total_actual_received)} ({loan.reconciliation.differenceRupees >= 0 ? "+" : ""}
+                {formatINR(loan.reconciliation.differenceRupees)})
+              </span>
+            </div>
+          )}
         </Card>
+
+        {isAdmin && showEditDetails && (
+          <Card className="no-print border-sky-300 bg-sky-50/30">
+            <CardHeader>
+              <CardTitle className="text-base">
+                {lang === "mr" ? "नाव, मुद्दल, परतफेड व दैनिक हप्ता सुधारा" : "Edit Name, Principal & Repayable Amount"}
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleSaveEditDetails} className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium">{t.customers.fullName} *</label>
+                  <Input required value={editCustName} onChange={(e) => setEditCustName(e.target.value)} className="bg-white" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">{t.loans.originalPrincipal} *</label>
+                  <Input type="number" min="1" step="0.01" required value={editPrincipal} onChange={(e) => setEditPrincipal(e.target.value)} className="bg-white" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">{t.loans.totalContractualRepayment} *</label>
+                  <Input type="number" min="1" step="0.01" required value={editRepayable} onChange={(e) => setEditRepayable(e.target.value)} className="bg-white" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">{t.loans.dailyInstallment} *</label>
+                  <Input type="number" min="1" step="0.01" required value={editDaily} onChange={(e) => setEditDaily(e.target.value)} className="bg-white" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">{t.loans.durationDays} *</label>
+                  <Input type="number" min="1" max="3650" required value={editDuration} onChange={(e) => setEditDuration(e.target.value)} className="bg-white" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">{t.common.reason}</label>
+                  <Input value={editReason} onChange={(e) => setEditReason(e.target.value)} className="bg-white" />
+                </div>
+                <div className="sm:col-span-3 flex gap-2">
+                  <Button type="submit">{t.common.save}</Button>
+                  <Button type="button" variant="outline" onClick={() => setShowEditDetails(false)}>{t.common.cancel}</Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+        )}
 
         {isAdmin && loan.status === "ACTIVE" && (
           <Card className="no-print">

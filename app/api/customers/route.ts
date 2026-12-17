@@ -4,6 +4,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { createCustomerSchema } from "@/lib/validation/schemas";
 import { getTodayIST } from "@/lib/calculations/date";
 import { apiErrorResponse } from "@/lib/api/response";
+import { fetchAllRows } from "@/lib/supabase/paginate";
+import { markNewLoanPaidFromStart, syncTenureCompletions } from "@/lib/collections/backfill";
 
 export async function GET(request: NextRequest) {
   try {
@@ -13,21 +15,23 @@ export async function GET(request: NextRequest) {
     const q = searchParams.get("q")?.trim() ?? "";
     const status = searchParams.get("status") ?? "ALL";
 
-    let query = admin
-      .from("customers")
-      .select(
-        "*, loans(id, loan_code, term_number, plan_id, plan_name_snapshot, principal_amount, daily_installment, duration_days, total_contractual_repayment, total_actual_received, remaining_contractual_repayment, start_date, expected_end_date, closed_date, status)"
-      )
-      .order("created_at", { ascending: false });
+    await syncTenureCompletions(admin, getTodayIST(), null);
 
-    if (status !== "ALL") {
-      query = query.eq("status", status);
-    }
+    const data = await fetchAllRows(() => {
+      let query = admin
+        .from("customers")
+        .select(
+          "*, loans(id, loan_code, term_number, plan_id, plan_name_snapshot, principal_amount, daily_installment, duration_days, total_contractual_repayment, total_actual_received, total_approved_adjustments, remaining_contractual_repayment, start_date, expected_end_date, closed_date, status)"
+        )
+        .order("created_at", { ascending: false });
 
-    const { data, error } = await query;
-    if (error) throw new Error(`DATABASE_ERROR: ${error.message}`);
+      if (status !== "ALL") {
+        query = query.eq("status", status);
+      }
+      return query;
+    });
 
-    let customers = (data ?? []).map((c) => ({
+    let customers = data.map((c) => ({
       ...c,
       loans: [...(c.loans ?? [])].sort((a, b) => (b.term_number ?? 1) - (a.term_number ?? 1)),
     }));
@@ -65,7 +69,6 @@ export async function POST(request: NextRequest) {
     const admin = createAdminClient();
     const normalizedName = parsed.full_name.trim();
 
-    // Enforce unique customer name
     const { data: existingList } = await admin
       .from("customers")
       .select("*, loans(id, loan_code, status)")
@@ -151,6 +154,20 @@ export async function POST(request: NextRequest) {
         throw new Error(loanErr.message);
       }
       createdLoan = loanData;
+
+      if (
+        createdLoan?.id &&
+        parsed.mark_paid_from_start !== false &&
+        (parsed.historical_received ?? 0) === 0
+      ) {
+        await markNewLoanPaidFromStart(admin, createdLoan.id, actor.userId);
+        const { data: refreshed } = await admin
+          .from("loans")
+          .select("*")
+          .eq("id", createdLoan.id)
+          .maybeSingle();
+        if (refreshed) createdLoan = refreshed;
+      }
     }
 
     return NextResponse.json({ customer, loan: createdLoan }, { status: 201 });

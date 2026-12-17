@@ -9,11 +9,11 @@ export function StatusBadge({ status }: { status: string }) {
   const label = t.statuses[status as keyof typeof t.statuses] ?? status;
 
   let variant: "default" | "success" | "warning" | "danger" | "neutral" | "info" = "neutral";
-  if (["PAID", "ACTIVE", "COMPLETED", "COMMITTED", "APPROVED"].includes(status)) {
-    variant = status === "COMPLETED" ? "info" : "success";
-  } else if (["PARTIALLY_PAID", "PRECLOSED"].includes(status)) {
+  if (["PAID", "ACTIVE", "COMPLETED", "COMMITTED", "APPROVED", "SENT", "FULL_RECOVERY", "FULL_COMPLETION"].includes(status)) {
+    variant = ["COMPLETED", "FULL_RECOVERY", "FULL_COMPLETION"].includes(status) ? "info" : "success";
+  } else if (["PARTIALLY_PAID", "PRECLOSED", "PRECLOSURE", "SKIPPED", "TENURE_COMPLETED"].includes(status)) {
     variant = "warning";
-  } else if (["MISSED", "REVERSED"].includes(status)) {
+  } else if (["MISSED", "REVERSED", "FAILED"].includes(status)) {
     variant = "danger";
   } else if (["PENDING", "ARCHIVED", "CANCELLED"].includes(status)) {
     variant = "neutral";

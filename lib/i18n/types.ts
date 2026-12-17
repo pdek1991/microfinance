@@ -105,6 +105,9 @@ export interface TranslationDictionary {
     recordCollection: string;
     newCustomer: string;
     generateSchedules: string;
+    completedLoansTitle: string;
+    mismatchTitle: string;
+    syncFromStart: string;
   };
   customers: {
     title: string;
@@ -214,7 +217,9 @@ export interface TranslationDictionary {
     principalDisbursement: string;
     preclosureRenewal: string;
     customerLedger: string;
+    allUsersLedger: string;
     selectReportType: string;
+    sendToTelegram: string;
   };
   audit: {
     title: string;

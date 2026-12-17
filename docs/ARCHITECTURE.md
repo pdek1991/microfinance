@@ -16,9 +16,9 @@ UI (Marathi/English React Components) → Fetch API / Route Handlers → Zod Val
 API Route Handler → requireRole(['ADMIN','STAFF']) → Zod Schema → Supabase Service-Role RPC (PL/pgSQL Transaction + FOR UPDATE Lock) → Recalculate Loan & Schedule Balances → Audit Log Insert → Response
 ```
 
-### Telegram Webhook Flow
+### Daily Approval & Telegram PDF Dispatch Flow
 ```text
-Telegram Update → Verify X-Telegram-Bot-Api-Secret-Token → Idempotency Check (telegram_processed_messages) → Reject Private Chats & Unauthorized Groups → Verify Sender Role & Live Group Membership → Parse Command → Validate Lines (Hold Ambiguous/Duplicates in NEEDS_REVIEW/DUPLICATE) → /finish Reconciliation → /confirm Atomic Commit → Post-Commit Marathi Confirmations
+Admin Approves Day (UI) → /api/collections/approve → approve_daily_collection RPC → syncTenureCompletions → generateAllUsersTransactionsPdf (Colorful A4 PDF) → Telegram Bot sendDocument (Env / Supabase Vault / telegram_bot_settings) → telegram_notification_logs & audit_logs
 ```
 
 ## 3. Security Layers

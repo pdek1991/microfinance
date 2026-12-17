@@ -4,22 +4,74 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { generateCsvContent } from "@/lib/reports/csv-generator";
 import { getTodayIST } from "@/lib/calculations/date";
 import { apiErrorResponse } from "@/lib/api/response";
+import { fetchAllRows } from "@/lib/supabase/paginate";
+import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
 
 export async function GET(request: NextRequest) {
   try {
     await requireAuthenticatedActor();
     const { searchParams } = new URL(request.url);
     const type = searchParams.get("type") || "daily_collections";
-    const scope = searchParams.get("scope") || (searchParams.get("loanId") ? "user" : "all");
+    const scope = (searchParams.get("scope") || (searchParams.get("loanId") ? "user" : "all")) as
+      | "all"
+      | "user";
     const loanId = searchParams.get("loanId");
     const customerId = searchParams.get("customerId");
-    const from = searchParams.get("from") || getTodayIST().slice(0, 7) + "-01";
-    const to = searchParams.get("to") || getTodayIST();
+    const todayIST = getTodayIST();
+    const from = searchParams.get("from") || `${todayIST.slice(0, 7)}-01`;
+    const to = searchParams.get("to") || todayIST;
 
     const admin = createAdminClient();
     let csv = "";
 
-    if (type === "customer_ledger" || (scope === "user" && loanId)) {
+    if (type === "all_users_ledger" || (type === "customer_ledger" && scope === "all")) {
+      const schedules = await fetchAllRows(() => {
+        let q = admin
+          .from("collection_schedules")
+          .select(
+            "id, loan_id, day_number, scheduled_date, expected_amount, actual_received_amount, running_contractual_balance, status, notes, loans(loan_code, principal_amount), customers(customer_code, full_name)"
+          )
+          .gte("scheduled_date", from)
+          .lte("scheduled_date", to)
+          .neq("status", "CANCELLED")
+          .order("scheduled_date", { ascending: true })
+          .order("id", { ascending: true });
+        if (scope === "user" && loanId) q = q.eq("loan_id", loanId);
+        else if (scope === "user" && customerId) q = q.eq("customer_id", customerId);
+        return q;
+      });
+
+      csv = generateCsvContent(
+        [
+          "Customer Code",
+          "Customer Name",
+          "Loan Code",
+          "Date",
+          "Day",
+          "Expected Daily",
+          "Actual Received",
+          "Remaining Balance",
+          "Status",
+          "Notes",
+        ],
+        schedules.map((s) => {
+          const cust = Array.isArray(s.customers) ? s.customers[0] : s.customers;
+          const loan = Array.isArray(s.loans) ? s.loans[0] : s.loans;
+          return [
+            cust?.customer_code ?? "",
+            cust?.full_name ?? "",
+            loan?.loan_code ?? "",
+            s.scheduled_date,
+            s.day_number,
+            s.expected_amount,
+            s.actual_received_amount,
+            s.running_contractual_balance,
+            s.status,
+            s.notes ?? "",
+          ];
+        })
+      );
+    } else if (type === "customer_ledger") {
       let targetLoanId = loanId;
       if (!targetLoanId && customerId) {
         const { data: latestLoan } = await admin
@@ -39,18 +91,20 @@ export async function GET(request: NextRequest) {
         .eq("id", targetLoanId)
         .single();
 
-      let schedQuery = admin
-        .from("collection_schedules")
-        .select("*")
-        .eq("loan_id", targetLoanId)
-        .order("day_number", { ascending: true });
-      if (searchParams.get("from")) schedQuery = schedQuery.gte("scheduled_date", from);
-      if (searchParams.get("to")) schedQuery = schedQuery.lte("scheduled_date", to);
-      const { data: schedules } = await schedQuery;
+      const schedules = await fetchAllRows(() => {
+        let schedQuery = admin
+          .from("collection_schedules")
+          .select("*")
+          .eq("loan_id", targetLoanId!)
+          .order("day_number", { ascending: true });
+        if (searchParams.get("from")) schedQuery = schedQuery.gte("scheduled_date", from);
+        if (searchParams.get("to")) schedQuery = schedQuery.lte("scheduled_date", to);
+        return schedQuery;
+      });
 
       const cust = Array.isArray(loan?.customers) ? loan.customers[0] : loan?.customers;
       let cum = 0;
-      const rows = (schedules ?? []).map((s, idx) => {
+      const rows = schedules.map((s, idx) => {
         cum += Number(s.actual_received_amount);
         return [
           idx + 1,
@@ -83,23 +137,36 @@ export async function GET(request: NextRequest) {
         rows
       );
     } else if (type === "daily_collections" || type === "monthly_collections") {
-      let q = admin
-        .from("payment_transactions")
-        .select(
-          "txn_code, payment_date, amount, payment_mode, payment_channel, status, customers(customer_code, full_name), loans(loan_code)"
-        )
-        .gte("payment_date", from)
-        .lte("payment_date", to)
-        .order("payment_date", { ascending: true });
+      const txns = await fetchAllRows(() => {
+        let q = admin
+          .from("payment_transactions")
+          .select(
+            "id, txn_code, payment_date, amount, payment_mode, payment_channel, status, customers(customer_code, full_name), loans(loan_code)"
+          )
+          .gte("payment_date", from)
+          .lte("payment_date", to)
+          .eq("status", "COMMITTED")
+          .order("payment_date", { ascending: true })
+          .order("id", { ascending: true });
 
-      if (scope === "user" && customerId) q = q.eq("customer_id", customerId);
-      if (scope === "user" && loanId) q = q.eq("loan_id", loanId);
-
-      const { data: txns } = await q;
+        if (scope === "user" && loanId) q = q.eq("loan_id", loanId);
+        else if (scope === "user" && customerId) q = q.eq("customer_id", customerId);
+        return q;
+      });
 
       csv = generateCsvContent(
-        ["Txn Code", "Payment Date", "Customer Code", "Customer Name", "Loan Code", "Amount", "Mode", "Channel", "Status"],
-        (txns ?? []).map((t) => {
+        [
+          "Txn Code",
+          "Payment Date",
+          "Customer Code",
+          "Customer Name",
+          "Loan Code",
+          "Amount",
+          "Mode",
+          "Channel",
+          "Status",
+        ],
+        txns.map((t) => {
           const cust = Array.isArray(t.customers) ? t.customers[0] : t.customers;
           const loan = Array.isArray(t.loans) ? t.loans[0] : t.loans;
           return [
@@ -116,19 +183,25 @@ export async function GET(request: NextRequest) {
         })
       );
     } else {
-      let q = admin
-        .from("loans")
-        .select(
-          "loan_code, term_number, start_date, expected_end_date, principal_amount, daily_installment, duration_days, total_contractual_repayment, total_actual_received, remaining_contractual_repayment, status, customers(customer_code, full_name)"
-        )
-        .gte("start_date", from)
-        .lte("start_date", to)
-        .order("start_date", { ascending: false });
+      const allLoans = await fetchAllRows(() => {
+        let q = admin
+          .from("loans")
+          .select(
+            "id, loan_code, term_number, start_date, expected_end_date, closed_date, principal_amount, daily_installment, duration_days, total_contractual_repayment, total_actual_received, total_approved_adjustments, remaining_contractual_repayment, status, customers(customer_code, full_name)"
+          )
+          .neq("status", "CANCELLED")
+          .lte("start_date", to)
+          .order("loan_code", { ascending: true });
 
-      if (scope === "user" && customerId) q = q.eq("customer_id", customerId);
-      if (scope === "user" && loanId) q = q.eq("id", loanId);
+        if (scope === "user" && loanId) q = q.eq("id", loanId);
+        else if (scope === "user" && customerId) q = q.eq("customer_id", customerId);
+        return q;
+      });
 
-      const { data: loans } = await q;
+      const loans =
+        type === "outstanding_repayment"
+          ? allLoans.filter((l) => Number(l.remaining_contractual_repayment) > 0)
+          : allLoans;
 
       csv = generateCsvContent(
         [
@@ -138,16 +211,21 @@ export async function GET(request: NextRequest) {
           "Customer Name",
           "Start Date",
           "Completion Date",
+          "Closed Date",
           "Principal Disbursed",
           "Daily Installment",
           "Duration Days",
+          "Days Completed",
+          "Expected Till Today",
           "Total Receivable",
           "Received Till Date",
           "Total Pending",
+          "Reconciliation",
           "Status",
         ],
-        (loans ?? []).map((l) => {
+        loans.map((l) => {
           const cust = Array.isArray(l.customers) ? l.customers[0] : l.customers;
+          const recon = calculateLoanReconciliation(l, todayIST);
           return [
             l.loan_code,
             l.term_number ?? 1,
@@ -155,12 +233,16 @@ export async function GET(request: NextRequest) {
             cust?.full_name ?? "",
             l.start_date,
             l.expected_end_date,
+            l.closed_date ?? "",
             l.principal_amount,
             l.daily_installment,
             l.duration_days,
+            recon.daysCompleted,
+            recon.expectedByDaysRupees,
             l.total_contractual_repayment,
             l.total_actual_received,
             l.remaining_contractual_repayment,
+            recon.isMismatch ? `MISMATCH (${recon.differenceRupees})` : "MATCHED",
             l.status,
           ];
         })

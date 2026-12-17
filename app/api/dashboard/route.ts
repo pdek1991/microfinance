@@ -3,6 +3,9 @@ import { requireAuthenticatedActor } from "@/lib/permissions/roles";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getTodayIST, addDaysISO } from "@/lib/calculations/date";
 import { apiErrorResponse } from "@/lib/api/response";
+import { fetchAllRows } from "@/lib/supabase/paginate";
+import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
+import { ensureFirstRunBackfill } from "@/lib/collections/backfill";
 
 export async function GET(request: NextRequest) {
   try {
@@ -16,11 +19,12 @@ export async function GET(request: NextRequest) {
     const customerId = searchParams.get("customerId");
     const loanId = searchParams.get("loanId");
 
-    // Ensure schedules are up to date for all active loans
+    // 0. Ensure schedules exist & first-run backfill / tenure closures are synced
     await admin.rpc("generate_daily_schedules", {
       p_loan_id: null,
       p_actor_id: null,
     });
+    const backfillResult = await ensureFirstRunBackfill(admin, null);
 
     // 1. Customers count
     const { count: totalCustomers } = await admin
@@ -28,13 +32,18 @@ export async function GET(request: NextRequest) {
       .select("id", { count: "exact", head: true })
       .eq("status", "ACTIVE");
 
-    // 2. Loans summary
-    let loansQuery = admin.from("loans").select("*");
-    if (customerId) loansQuery = loansQuery.eq("customer_id", customerId);
-    if (loanId) loansQuery = loansQuery.eq("id", loanId);
-    const { data: loans } = await loansQuery;
+    // 2. Loans summary (paginated)
+    const loans = await fetchAllRows(() => {
+      let q = admin
+        .from("loans")
+        .select("*, customers(customer_code, full_name)")
+        .order("loan_code", { ascending: true });
+      if (customerId) q = q.eq("customer_id", customerId);
+      if (loanId) q = q.eq("id", loanId);
+      return q;
+    });
 
-    const allLoans = (loans ?? []).filter((l) => l.status !== "CANCELLED");
+    const allLoans = loans.filter((l) => l.status !== "CANCELLED");
     const openLoansList = allLoans.filter((l) => l.status === "ACTIVE");
     const completedLoans = allLoans.filter((l) => l.status === "COMPLETED").length;
     const preclosedLoans = allLoans.filter((l) => l.status === "PRECLOSED").length;
@@ -57,36 +66,109 @@ export async function GET(request: NextRequest) {
       0
     );
 
-    // 3. Schedules in range + today's snapshot
-    let schedQuery = admin
-      .from("collection_schedules")
-      .select(
-        "id, scheduled_date, expected_amount, actual_received_amount, status, loan_id, customer_id"
+    // 2b. Reconciliation mismatches (daysCompleted * daily_installment != total_actual_received)
+    const mismatchLoans = [];
+    for (const l of allLoans) {
+      const recon = calculateLoanReconciliation(l, todayIST);
+      if (recon.isMismatch && (recon.severity === "SHORT" || recon.severity === "AHEAD")) {
+        const cObj = Array.isArray(l.customers) ? l.customers[0] : l.customers;
+        mismatchLoans.push({
+          loan_id: l.id,
+          loan_code: l.loan_code,
+          customer_id: l.customer_id,
+          customer_name: cObj?.full_name ?? "-",
+          customer_code: cObj?.customer_code ?? "-",
+          start_date: l.start_date,
+          daily_installment: Number(l.daily_installment),
+          days_completed: recon.daysCompleted,
+          expected_by_days: recon.expectedByDaysRupees,
+          total_actual_received: recon.actualReceivedRupees,
+          difference: recon.differenceRupees,
+          severity: recon.severity,
+        });
+      }
+    }
+
+    // 2c. Completed / Preclosed loans in selected date range + specifically today
+    const { data: closuresData } = await admin
+      .from("loan_closures")
+      .select("loan_id, closure_type, closure_date");
+    const closureTypeMap = new Map(
+      (closuresData ?? []).map((c) => [c.loan_id, c.closure_type as string])
+    );
+
+    const closedLoansInRange = allLoans
+      .filter(
+        (l) =>
+          (l.status === "COMPLETED" || l.status === "PRECLOSED") &&
+          l.closed_date &&
+          l.closed_date >= fromDate &&
+          l.closed_date <= toDate
       )
-      .gte("scheduled_date", fromDate)
-      .lte("scheduled_date", toDate);
-    if (customerId) schedQuery = schedQuery.eq("customer_id", customerId);
-    if (loanId) schedQuery = schedQuery.eq("loan_id", loanId);
-    const { data: schedules } = await schedQuery;
+      .map((l) => {
+        const cObj = Array.isArray(l.customers) ? l.customers[0] : l.customers;
+        const explicitType = closureTypeMap.get(l.id);
+        const closureType =
+          l.status === "PRECLOSED" || explicitType === "PRECLOSURE"
+            ? ("PRECLOSURE" as const)
+            : Number(l.remaining_contractual_repayment) === 0
+            ? ("FULL_RECOVERY" as const)
+            : ("TENURE_COMPLETED" as const);
+        return {
+          loan_id: l.id,
+          loan_code: l.loan_code,
+          customer_id: l.customer_id,
+          customer_name: cObj?.full_name ?? "-",
+          customer_code: cObj?.customer_code ?? "-",
+          status: l.status,
+          closure_type: closureType,
+          closed_date: l.closed_date as string,
+          principal_amount: Number(l.principal_amount),
+          total_contractual_repayment: Number(l.total_contractual_repayment),
+          total_actual_received: Number(l.total_actual_received),
+          remaining_contractual_repayment: Number(l.remaining_contractual_repayment),
+        };
+      })
+      .sort((a, b) => b.closed_date.localeCompare(a.closed_date));
 
-    let todayExpectedCollection = 0;
-    let todayActualCollection = 0;
-    let tq = admin
-      .from("collection_schedules")
-      .select("expected_amount, actual_received_amount, status")
-      .eq("scheduled_date", todayIST);
-    if (customerId) tq = tq.eq("customer_id", customerId);
-    if (loanId) tq = tq.eq("loan_id", loanId);
-    const { data: tRows } = await tq;
+    const todayCompletedCount = closedLoansInRange.filter(
+      (c) => c.closed_date === todayIST
+    ).length;
 
-    todayExpectedCollection = (tRows ?? [])
+    // 3. Schedules in range + today's snapshot (paginated!)
+    const schedules = await fetchAllRows(() => {
+      let schedQuery = admin
+        .from("collection_schedules")
+        .select(
+          "id, scheduled_date, expected_amount, actual_received_amount, status, loan_id, customer_id"
+        )
+        .gte("scheduled_date", fromDate)
+        .lte("scheduled_date", toDate)
+        .order("id", { ascending: true });
+      if (customerId) schedQuery = schedQuery.eq("customer_id", customerId);
+      if (loanId) schedQuery = schedQuery.eq("loan_id", loanId);
+      return schedQuery;
+    });
+
+    const tRows = await fetchAllRows(() => {
+      let tq = admin
+        .from("collection_schedules")
+        .select("expected_amount, actual_received_amount, status")
+        .eq("scheduled_date", todayIST)
+        .order("id", { ascending: true });
+      if (customerId) tq = tq.eq("customer_id", customerId);
+      if (loanId) tq = tq.eq("loan_id", loanId);
+      return tq;
+    });
+
+    const todayExpectedCollection = tRows
       .filter((s) => s.status !== "CANCELLED")
       .reduce((acc, s) => acc + Number(s.expected_amount), 0);
-    todayActualCollection = (tRows ?? []).reduce(
+    const todayActualCollection = tRows.reduce(
       (acc, s) => acc + Number(s.actual_received_amount),
       0
     );
-    const notReceivedTodayCount = (tRows ?? []).filter((s) => s.status === "MISSED").length;
+    const notReceivedTodayCount = tRows.filter((s) => s.status === "MISSED").length;
 
     // 4. Not Received (MISSED) highlights across active loans
     const { data: missedRows } = await admin
@@ -97,7 +179,7 @@ export async function GET(request: NextRequest) {
       .eq("status", "MISSED")
       .eq("loans.status", "ACTIVE")
       .order("scheduled_date", { ascending: false })
-      .limit(30);
+      .limit(50);
 
     const notReceivedItems = (missedRows ?? []).map((m) => {
       const lObj = Array.isArray(m.loans) ? m.loans[0] : m.loans;
@@ -114,20 +196,28 @@ export async function GET(request: NextRequest) {
       };
     });
 
-    const partialCount = (schedules ?? []).filter((s) => s.status === "PARTIALLY_PAID").length;
+    const partialCount = schedules.filter((s) => s.status === "PARTIALLY_PAID").length;
 
-    // 5. Unapproved days check (last 30 days up to todayIST)
-    const lookbackStart = addDaysISO(todayIST, -30);
-    const [{ data: activeScheds }, { data: approvals }] = await Promise.all([
-      admin
-        .from("collection_schedules")
-        .select(
-          "scheduled_date, expected_amount, actual_received_amount, status, loans!inner(status)"
-        )
-        .gte("scheduled_date", lookbackStart)
-        .lte("scheduled_date", todayIST)
-        .eq("loans.status", "ACTIVE")
-        .neq("status", "CANCELLED"),
+    // 5. Unapproved days check (last 90 days up to todayIST, paginated!)
+    const lookbackStart = addDaysISO(todayIST, -90);
+    const [activeScheds, approvalsRes] = await Promise.all([
+      fetchAllRows<{
+        scheduled_date: string;
+        expected_amount: number;
+        actual_received_amount: number;
+        status: string;
+      }>(() =>
+        admin
+          .from("collection_schedules")
+          .select(
+            "id, scheduled_date, expected_amount, actual_received_amount, status, loans!inner(status)"
+          )
+          .gte("scheduled_date", lookbackStart)
+          .lte("scheduled_date", todayIST)
+          .eq("loans.status", "ACTIVE")
+          .neq("status", "CANCELLED")
+          .order("id", { ascending: true })
+      ),
       admin
         .from("daily_collection_approvals")
         .select("collection_date, status")
@@ -136,14 +226,22 @@ export async function GET(request: NextRequest) {
     ]);
 
     const approvedDates = new Set(
-      (approvals ?? []).filter((a) => a.status === "APPROVED").map((a) => a.collection_date)
+      (approvalsRes.data ?? [])
+        .filter((a) => a.status === "APPROVED")
+        .map((a) => a.collection_date)
     );
 
     const unapprovedMap = new Map<
       string,
-      { date: string; activeCount: number; expectedTotal: number; collectedTotal: number; status: "PENDING" }
+      {
+        date: string;
+        activeCount: number;
+        expectedTotal: number;
+        collectedTotal: number;
+        status: "PENDING";
+      }
     >();
-    for (const s of activeScheds ?? []) {
+    for (const s of activeScheds) {
       if (approvedDates.has(s.scheduled_date)) continue;
       if (s.scheduled_date < todayIST && s.status !== "PENDING") continue;
       const entry = unapprovedMap.get(s.scheduled_date) ?? {
@@ -165,7 +263,7 @@ export async function GET(request: NextRequest) {
 
     // 6. Daily trend aggregation
     const trendMap = new Map<string, { date: string; expected: number; actual: number }>();
-    for (const s of schedules ?? []) {
+    for (const s of schedules) {
       const entry = trendMap.get(s.scheduled_date) ?? {
         date: s.scheduled_date,
         expected: 0,
@@ -183,6 +281,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       todayIST,
+      backfillResult,
       kpis: {
         totalCustomers: totalCustomers ?? 0,
         totalLoansCount: allLoans.length,
@@ -199,10 +298,14 @@ export async function GET(request: NextRequest) {
         notReceivedTodayCount,
         notReceivedTotalCount: notReceivedItems.length,
         partialCount,
+        mismatchCount: mismatchLoans.length,
+        todayCompletedCount,
       },
       notReceivedItems,
       unapprovedDays,
       dailyTrends,
+      completedLoansList: closedLoansInRange,
+      mismatchLoans,
     });
   } catch (err) {
     return apiErrorResponse(err);

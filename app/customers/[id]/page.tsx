@@ -5,23 +5,24 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { useLanguage } from "@/lib/i18n/context";
+import { useAuth } from "@/components/AuthProvider";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { StatusBadge } from "@/components/StatusBadge";
 import { formatDateDDMMYYYY, getTodayIST } from "@/lib/calculations/date";
 import { formatINR } from "@/lib/calculations/money";
-import type { Customer, Loan, LoanPlan, Profile } from "@/types/database";
-import { AlertTriangle, BookOpen, PlusCircle } from "lucide-react";
+import type { Customer, Loan, LoanPlan } from "@/types/database";
+import { AlertTriangle, BookOpen, Pencil, PlusCircle } from "lucide-react";
 
 export default function CustomerProfilePage() {
   const { id } = useParams<{ id: string }>();
   const { lang, t } = useLanguage();
+  const { profile } = useAuth();
 
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [loans, setLoans] = useState<Loan[]>([]);
   const [plans, setPlans] = useState<LoanPlan[]>([]);
-  const [profile, setProfile] = useState<Profile | null>(null);
   const [selectedPlanId, setSelectedPlanId] = useState("");
   const [principalAmount, setPrincipalAmount] = useState("");
   const [dailyAmount, setDailyAmount] = useState("");
@@ -29,22 +30,31 @@ export default function CustomerProfilePage() {
   const [totalRepayment, setTotalRepayment] = useState("");
   const [startDate, setStartDate] = useState(getTodayIST());
   const [historicalReceived, setHistoricalReceived] = useState("0");
+  const [markPaidFromStart, setMarkPaidFromStart] = useState(true);
   const [notes, setNotes] = useState("");
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [showEditCust, setShowEditCust] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editMobile, setEditMobile] = useState("");
+  const [editAddress, setEditAddress] = useState("");
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [custRes, plansRes, meRes] = await Promise.all([
+      const [custRes, plansRes] = await Promise.all([
         fetch(`/api/customers/${id}`),
         fetch("/api/loan-plans"),
-        fetch("/api/auth/me"),
       ]);
       if (custRes.ok) {
         const cData = await custRes.json();
         setCustomer(cData.customer);
         setLoans(cData.loans ?? []);
+        if (cData.customer) {
+          setEditName(cData.customer.full_name ?? "");
+          setEditMobile(cData.customer.mobile_number ?? "");
+          setEditAddress(cData.customer.address ?? "");
+        }
       }
       if (plansRes.ok) {
         const pData = await plansRes.json();
@@ -58,10 +68,6 @@ export default function CustomerProfilePage() {
           setTotalRepayment(String(p.total_contractual_repayment));
           if (Number(p.principal_amount) > 0) setPrincipalAmount(String(p.principal_amount));
         }
-      }
-      if (meRes.ok) {
-        const me = await meRes.json();
-        setProfile(me.profile);
       }
     } finally {
       setLoading(false);
@@ -105,6 +111,7 @@ export default function CustomerProfilePage() {
           : Number(dailyAmount) * Number.parseInt(durationDays, 10),
         start_date: startDate,
         historical_received: Number(historicalReceived || 0),
+        mark_paid_from_start: markPaidFromStart,
         notes: notes || null,
       }),
     });
@@ -124,6 +131,28 @@ export default function CustomerProfilePage() {
     loadData();
   };
 
+  const handleSaveCustomerEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMessage(null);
+    const res = await fetch(`/api/customers/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: editName.trim(),
+        mobile_number: editMobile.trim(),
+        address: editAddress.trim(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setMessage({ type: "err", text: lang === "mr" ? data.message_mr || data.message : data.message });
+      return;
+    }
+    setShowEditCust(false);
+    setMessage({ type: "ok", text: lang === "mr" ? "ग्राहक माहिती जतन झाली." : "Customer updated." });
+    loadData();
+  };
+
   return (
     <AppShell>
       {loading || !customer ? (
@@ -140,8 +169,43 @@ export default function CustomerProfilePage() {
                 </p>
               )}
             </div>
-            <StatusBadge status={customer.status} />
+            <div className="flex items-center gap-2">
+              {isAdmin && (
+                <Button size="sm" variant="outline" onClick={() => setShowEditCust(!showEditCust)} className="gap-1.5">
+                  <Pencil className="h-3.5 w-3.5" />
+                  {t.common.edit}
+                </Button>
+              )}
+              <StatusBadge status={customer.status} />
+            </div>
           </div>
+
+          {isAdmin && showEditCust && (
+            <Card className="border-sky-300 bg-sky-50/30">
+              <CardContent className="p-4">
+                <form onSubmit={handleSaveCustomerEdit} className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium">{t.customers.fullName} *</label>
+                    <Input required value={editName} onChange={(e) => setEditName(e.target.value)} className="bg-white" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium">{t.customers.mobileNumber}</label>
+                    <Input value={editMobile} onChange={(e) => setEditMobile(e.target.value)} className="bg-white" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium">{t.customers.address}</label>
+                    <Input value={editAddress} onChange={(e) => setEditAddress(e.target.value)} className="bg-white" />
+                  </div>
+                  <div className="sm:col-span-3 flex gap-2">
+                    <Button type="submit" size="sm">{t.common.save}</Button>
+                    <Button type="button" size="sm" variant="outline" onClick={() => setShowEditCust(false)}>
+                      {t.common.cancel}
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+          )}
 
           {message && (
             <div
@@ -245,7 +309,17 @@ export default function CustomerProfilePage() {
                         onChange={(e) => setHistoricalReceived(e.target.value)}
                       />
                     </div>
-                    <div className="sm:col-span-2 lg:col-span-3">
+                    <div className="sm:col-span-2 lg:col-span-3 space-y-2">
+                      <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={markPaidFromStart}
+                          onChange={(e) => setMarkPaidFromStart(e.target.checked)}
+                        />
+                        {lang === "mr"
+                          ? "सुरुवातीच्या तारखेपासून आजपर्यंतचे हप्ते जमा नोंदवा"
+                          : "Mark daily payments paid from start date till today"}
+                      </label>
                       <Button type="submit">{t.loans.createLoan}</Button>
                     </div>
                   </form>

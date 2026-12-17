@@ -105,6 +105,9 @@ export const en: TranslationDictionary = {
     recordCollection: "Daily Collection",
     newCustomer: "Add Customer / Loan",
     generateSchedules: "Sync Schedules",
+    completedLoansTitle: "Loan Repayments Done / Closed Loans",
+    mismatchTitle: "Reconciliation Mismatches (Days × Daily ≠ Paid)",
+    syncFromStart: "Mark Paid From Start Date",
   },
   customers: {
     title: "Customers",
@@ -214,7 +217,9 @@ export const en: TranslationDictionary = {
     principalDisbursement: "Principal Disbursed Report",
     preclosureRenewal: "Closures & Renewals Report",
     customerLedger: "User Daily Collection Ledger",
+    allUsersLedger: "All Users Per-Day Transactions (Colorful PDF)",
     selectReportType: "Report Type",
+    sendToTelegram: "Send PDF to Telegram",
   },
   audit: {
     title: "Audit Trail",
