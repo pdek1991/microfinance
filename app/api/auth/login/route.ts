@@ -3,7 +3,7 @@ import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { createSessionToken, SESSION_COOKIE_NAME } from "@/lib/auth/session";
-import type { Profile } from "@/types/database";
+import type { Profile, UserRole } from "@/types/database";
 
 const loginSchema = z.object({
   identifier: z.string().trim().min(1, "Username or email is required"),
@@ -18,30 +18,9 @@ export async function POST(request: NextRequest) {
 
     const admin = createAdminClient();
 
-    // 1. Resolve profile safely by username or email
-    const { data: byUsername } = await admin
-      .from("profiles")
-      .select("*")
-      .ilike("username", trimmed)
-      .maybeSingle();
-
-    const matchedProfile =
-      byUsername ??
-      (
-        await admin
-          .from("profiles")
-          .select("*")
-          .ilike("email", trimmed)
-          .maybeSingle()
-      ).data;
-
-    const targetEmail =
-      matchedProfile?.email ||
-      (trimmed.includes("@") ? trimmed : `${trimmed.toLowerCase()}@microfinance.local`);
-
     let authenticatedProfile: Profile | null = null;
 
-    // 2. Primary bcrypt verification via verify_user_password RPC
+    // 1. Primary bcrypt verification via SECURITY DEFINER verify_user_password RPC
     const { data: verifiedRows, error: rpcError } = await admin.rpc("verify_user_password", {
       p_identifier: trimmed,
       p_password: password,
@@ -52,19 +31,38 @@ export async function POST(request: NextRequest) {
     }
 
     const row = Array.isArray(verifiedRows) ? verifiedRows[0] : verifiedRows;
-    if (row && row.id) {
+    if (row && row.id && row.is_active) {
       const { data: prof } = await admin
         .from("profiles")
         .select("*")
         .eq("id", row.id)
         .maybeSingle();
-      if (prof && prof.is_active) {
-        authenticatedProfile = prof as Profile;
-      }
+
+      authenticatedProfile = (prof as Profile | null) ?? {
+        id: row.id,
+        username: row.username ?? null,
+        full_name: row.full_name ?? trimmed,
+        email: row.email ?? "",
+        phone: null,
+        role: (row.role as UserRole) ?? "GUEST",
+        is_active: Boolean(row.is_active),
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
     }
 
-    // 3. Also try Supabase Auth password sign-in (works for standard Supabase Auth users too)
+    // 2. Fallback: Supabase Auth password sign-in (works for standard Supabase Auth users too)
     if (!authenticatedProfile) {
+      const { data: byUsername } = await admin
+        .from("profiles")
+        .select("email")
+        .ilike("username", trimmed)
+        .maybeSingle();
+
+      const targetEmail =
+        byUsername?.email ||
+        (trimmed.includes("@") ? trimmed : `${trimmed.toLowerCase()}@microfinance.local`);
+
       try {
         const supabase = await createClient();
         const { data: authData, error: authErr } = await supabase.auth.signInWithPassword({

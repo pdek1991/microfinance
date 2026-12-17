@@ -1,14 +1,28 @@
 -- ============================================================================
 -- fix_admin_users.sql
--- Run this in Supabase SQL Editor to ensure:
---   - pdek    (password: pdek)    is active ADMIN
---   - dmkadam (password: dmkadam) is active ADMIN
--- without touching any customer or loan data.
+-- Run this in Supabase SQL Editor to:
+--   1. Grant full table/sequence/function permissions to service_role & authenticated
+--   2. Ensure pdek (password: pdek) and dmkadam (password: dmkadam) are active ADMINs
+--   3. Refresh verify_user_password RPC
+-- Safe to run on existing database without deleting any customer or loan data.
 -- ============================================================================
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- Recreate verify_user_password cleanly supporting both public and extensions schemas
+-- 1. Grant schema, table, sequence, and function privileges for Supabase roles
+GRANT USAGE ON SCHEMA public TO postgres, anon, authenticated, service_role;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO postgres, service_role;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO postgres, service_role;
+GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public TO postgres, anon, authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO anon;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO postgres, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO postgres, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO postgres, anon, authenticated, service_role;
+
+-- 2. Recreate verify_user_password cleanly supporting both public and extensions schemas
 CREATE OR REPLACE FUNCTION public.verify_user_password(
   p_identifier TEXT,
   p_password TEXT
@@ -44,6 +58,9 @@ AS $$
   LIMIT 1;
 $$;
 
+GRANT EXECUTE ON FUNCTION public.verify_user_password(TEXT, TEXT) TO anon, authenticated, service_role;
+
+-- 3. Ensure pdek (password: pdek) & dmkadam (password: dmkadam)
 DO $$
 DECLARE
   v_pdek_id UUID;

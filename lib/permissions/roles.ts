@@ -75,11 +75,20 @@ export async function requireAuthenticatedActor(): Promise<AuthenticatedActor> {
   }
 
   const admin = createAdminClient();
-  let { data: profile } = await admin
+  let { data: profile, error: profileFetchErr } = await admin
     .from("profiles")
     .select("*")
     .eq("id", resolvedUserId)
     .maybeSingle();
+
+  if (profileFetchErr) {
+    throw new AuthorizationError(
+      "DATABASE_ERROR",
+      `Database permission/query error on profiles: ${profileFetchErr.message}`,
+      `डेटाबेस त्रुटी: ${profileFetchErr.message}`,
+      500
+    );
+  }
 
   if (!profile) {
     const userEmail = resolvedEmail.toLowerCase();

@@ -81,7 +81,7 @@ export default function LoginPage() {
                   autoComplete="username"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="pdek / dmkadam"
+                  placeholder={lang === "mr" ? "वापरकर्ता नाव टाका" : "Enter username"}
                   className="h-11 text-base"
                 />
               </div>
