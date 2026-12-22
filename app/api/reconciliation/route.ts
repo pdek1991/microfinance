@@ -485,28 +485,69 @@ export async function POST(request: NextRequest) {
           }
         }
 
-        // 3. Re-link genuine COMMITTED payment_transactions.schedule_id to matching revised schedule date
-        //    (NEVER alters amount, payment_date, txn_code, or creates/deletes any payment!)
+        // 3. Reconcile genuine COMMITTED payment_transactions against the revised schedule window:
+        //    - Reverse any pre-start payment (payment_date < newStartDate) via immutable reversal RPC
+        //      so shifted loans NEVER retain an extra +1 day mismatch.
+        //    - Re-link remaining in-range payments cleanly to their matching schedule_id.
         const { data: freshScheds } = await admin
           .from("collection_schedules")
-          .select("id, scheduled_date")
+          .select("id, scheduled_date, expected_amount")
           .eq("loan_id", loanId);
-        const schedByDate = new Map((freshScheds ?? []).map((s) => [s.scheduled_date, s.id]));
+        const schedByDate = new Map((freshScheds ?? []).map((s) => [s.scheduled_date, s]));
 
         const { data: txns } = await admin
           .from("payment_transactions")
-          .select("id, payment_date, schedule_id, amount")
+          .select("id, payment_date, schedule_id, amount, payment_channel")
           .eq("loan_id", loanId)
           .eq("status", "COMMITTED");
 
+        let reversedPreStartCount = 0;
         for (const t of txns ?? []) {
           touchedDates.add(t.payment_date);
-          const matchedSchedId = schedByDate.get(t.payment_date) ?? null;
-          if (matchedSchedId && matchedSchedId !== t.schedule_id) {
+          if (t.payment_date < newStartDate) {
+            const { error: revErr } = await admin.rpc("reverse_payment_transaction", {
+              p_transaction_id: t.id,
+              p_reason: `Pre-start payment (${t.payment_date}) reversed after collection start shifted to ${newStartDate} [${batchId}]`,
+              p_actor_id: actor.userId,
+            });
+            if (revErr) throw new Error(revErr.message);
+            reversedPreStartCount += 1;
+            continue;
+          }
+          const matchedSched = schedByDate.get(t.payment_date);
+          if (matchedSched && matchedSched.id !== t.schedule_id) {
             await admin
               .from("payment_transactions")
-              .update({ schedule_id: matchedSchedId })
+              .update({ schedule_id: matchedSched.id })
               .eq("id", t.id);
+          }
+        }
+
+        // For a previously fully-completed loan whose final day shifted forward (still <= today),
+        // post the final day payment so tenure completion stays 100% balanced.
+        if (
+          loanBefore.status === "COMPLETED" &&
+          reversedPreStartCount > 0 &&
+          newEndDate <= todayIST
+        ) {
+          const endSched = schedByDate.get(newEndDate);
+          const hasEndTxn = (txns ?? []).some((t) => t.payment_date === newEndDate);
+          if (endSched && !hasEndTxn) {
+            await admin.from("payment_transactions").insert({
+              customer_id: customerId,
+              loan_id: loanId,
+              schedule_id: endSched.id,
+              payment_date: newEndDate,
+              amount: Number(loanBefore.daily_installment),
+              payment_mode: "CASH",
+              payment_channel: "AUTO_DAILY",
+              idempotency_key: `RECON-END-${loanId}-${newEndDate}`,
+              status: "COMMITTED",
+              entered_by: actor.userId,
+              approved_by: actor.userId,
+              notes: `Completed loan final-day payment aligned after date shift [${batchId}]`,
+            });
+            touchedDates.add(newEndDate);
           }
         }
 
@@ -516,6 +557,10 @@ export async function POST(request: NextRequest) {
           .update({
             start_date: newStartDate,
             expected_end_date: newEndDate,
+            closed_date:
+              loanBefore.status === "COMPLETED" && newEndDate <= todayIST
+                ? newEndDate
+                : loanBefore.closed_date,
             updated_by: actor.userId,
           })
           .eq("id", loanId);

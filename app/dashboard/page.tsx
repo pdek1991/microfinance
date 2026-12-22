@@ -29,7 +29,6 @@ import {
   ArrowRight,
   Layers,
   Award,
-  FileCheck2,
 } from "lucide-react";
 
 interface PendingCustomerHint {
@@ -228,14 +227,6 @@ export default function DashboardPage() {
               {t.nav.plans}
             </Button>
           </Link>
-          {isAdmin && (
-            <Link href="/reconciliation" className="col-span-2 w-full sm:col-span-1 sm:w-auto">
-              <Button size="sm" variant="outline" className="h-10 w-full gap-1.5 sm:w-auto">
-                <FileCheck2 className="h-4 w-4" />
-                {lang === "mr" ? "PDF तारीख जुळणी" : "PDF Reconciliation"}
-              </Button>
-            </Link>
-          )}
         </div>
 
         {/* KPI Grid */}

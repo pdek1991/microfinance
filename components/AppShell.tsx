@@ -17,7 +17,6 @@ import {
   Search,
   Lock,
   Upload,
-  FileCheck2,
 } from "lucide-react";
 import { useLanguage } from "@/lib/i18n/context";
 import { useAuth } from "@/components/AuthProvider";
@@ -61,8 +60,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { href: "/loans/plans", label: t.nav.plans, icon: Layers },
     { href: "/calendar", label: t.nav.calendar, icon: CalendarDays },
     { href: "/reports", label: t.nav.reports, icon: FileText },
-    { href: "/bulk-process", label: t.nav.bulkProcess, icon: Upload, adminOnly: true },
-    { href: "/reconciliation", label: "PDF Sync", icon: FileCheck2, adminOnly: true },
+    { href: "/bulk-process", label: t.nav.bulkProcess, icon: Upload },
     { href: "/audit-logs", label: t.nav.auditLogs, icon: History, adminOnly: true },
     { href: "/guide", label: t.nav.guide, icon: BookOpen, adminOnly: true },
   ].filter((item) => {
