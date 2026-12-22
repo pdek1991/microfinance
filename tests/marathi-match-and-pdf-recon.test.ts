@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import {
+  compareMarathiNames,
+  findMarathiCustomerMatches,
+  marathiSearchIncludes,
+} from "@/lib/names/marathi-match";
+import { PDF_SOURCE_ENTRIES } from "@/lib/reconciliation/pdf-source-data";
+import { parseBulkLoansCsv } from "@/lib/bulk/csv-parser";
+
+describe("Marathi Customer Name Normalization & Fuzzy Matching", () => {
+  it("matches required Marathi spelling examples with HIGH confidence", () => {
+    expect(compareMarathiNames("मयूर पंडित", "मयुर पंडित").confidence).toBe("HIGH");
+    expect(compareMarathiNames("सतिश दळवी", "सतीष दळवी").confidence).toBe("HIGH");
+    expect(compareMarathiNames("कृष्णा राऊत", "कृष्णा राउत").confidence).toBe("HIGH");
+    expect(compareMarathiNames("मयूर जाधव", "मयुर जाधव").confidence).toBe("HIGH");
+    expect(compareMarathiNames("कपिल रणदिवे", "कपील रणदीवे").confidence).toBe("HIGH");
+    expect(compareMarathiNames("स्वप्निल साळुंखे", "स्वपनिल साळुंखे").confidence).toBe("HIGH");
+  });
+
+  it("matches श/ष, शु/शू, शी/शि, and य/्य variations", () => {
+    expect(compareMarathiNames("शूभम कोकणे", "शुभम कोकणे").confidence).toBe("HIGH");
+    expect(compareMarathiNames("शीतल पाटील", "शितल पाटील").confidence).toBe("HIGH");
+    expect(compareMarathiNames("प्रथमेश सुर्यवंशी", "प्रथमेश सूर्यवंशी").confidence).toBe("HIGH");
+  });
+
+  it("NEVER merges genuinely different customers", () => {
+    expect(compareMarathiNames("गणेश चव्हाण", "गणेश पांचाळ").confidence).toBe("NONE");
+    expect(compareMarathiNames("मयूर पंडित", "मयूर जाधव").confidence).toBe("NONE");
+    expect(compareMarathiNames("अजय देशमुख", "विजय देशमुख").confidence).not.toBe("HIGH");
+    expect(compareMarathiNames("विकास काळे", "विलास लोंढे").confidence).toBe("NONE");
+  });
+
+  it("returns high-confidence existing customer in lookup and supports Marathi search", () => {
+    const existing = [
+      { id: "c1", customer_code: "CUST-0070", full_name: "मयूर पंडित" },
+      { id: "c2", customer_code: "CUST-0061", full_name: "सतिश दळवी" },
+      { id: "c3", customer_code: "CUST-0072", full_name: "कृष्णा राऊत" },
+    ];
+    const lookup = findMarathiCustomerMatches("मयुर पंडित", existing);
+    expect(lookup.highConfidenceMatch?.id).toBe("c1");
+    expect(marathiSearchIncludes("सतिश दळवी", "सतीष")).toBe(true);
+    expect(marathiSearchIncludes("कृष्णा राऊत", "राउत")).toBe(true);
+  });
+
+  it("detects Marathi spelling duplicates inside bulk CSV input", () => {
+    const csv = `name,loan_start_date,daily_collection_start_date,loan_amount,loan_tenure,per_day_collection
+मयूर पंडित,2026-12-19,2026-12-20,20000,60,500
+मयुर पंडित,2026-12-19,2026-12-20,20000,60,500`;
+    const res = parseBulkLoansCsv(csv, [], "2026-12-22");
+    expect(res.hasErrors).toBe(true);
+    expect(res.rows[1].isDuplicateInCsv).toBe(true);
+  });
+});
+
+describe("PDF Source of Truth transcription integrity", () => {
+  it("contains 68 primary customer entries + 6 Page 4 Term #2 renewal entries", () => {
+    const primary = PDF_SOURCE_ENTRIES.filter((e) => !e.isTermRenewalNote);
+    const renewals = PDF_SOURCE_ENTRIES.filter((e) => e.isTermRenewalNote);
+    expect(primary).toHaveLength(68);
+    expect(renewals).toHaveLength(6);
+
+    const primaryPrincipal = primary.reduce((a, e) => a + e.principalAmount, 0);
+    expect(primaryPrincipal).toBe(1410000); // Exact match to PDF Page 4 #8 BF 1,410,000
+
+    // Verify कैलास दास Term #2 is ₹40,000 / ₹1,000/day × 60d = ₹60,000
+    const kailas = renewals.find((r) => r.name === "कैलास दास");
+    expect(kailas?.principalAmount).toBe(40000);
+    expect(kailas?.dailyInstallment).toBe(1000);
+    expect(kailas?.durationDays).toBe(60);
+    expect(kailas?.recoveryAmount).toBe(60000);
+  });
+});

@@ -1,6 +1,7 @@
 import { addDaysISO, parseFlexibleDateToISO } from "@/lib/calculations/date";
 import { paiseToRupeesNumber, parseRupeesToPaise } from "@/lib/calculations/money";
 import { countElapsedDaysInclusive } from "@/lib/calculations/user-edit-preview";
+import { compareMarathiNames } from "@/lib/names/marathi-match";
 import type { LoanPlan } from "@/types/database";
 
 export const SAMPLE_BULK_CSV = `name,loan_start_date,daily_collection_start_date,loan_amount,loan_tenure,per_day_collection,recovery_amount,mobile,address,notes
@@ -252,7 +253,7 @@ export function parseBulkLoansCsv(
     };
   }
 
-  const seenNames = new Map<string, number>();
+  const seenNames: Array<{ name: string; rowNumber: number }> = [];
   const rows: ParsedBulkRow[] = [];
 
   for (let i = 1; i < rawLines.length; i++) {
@@ -333,14 +334,17 @@ export function parseBulkLoansCsv(
     const address = getCol(headerMap.address);
     const notes = getCol(headerMap.notes);
 
-    const normName = name.toLowerCase();
     let isDuplicateInCsv = false;
     if (name.length >= 2) {
-      if (seenNames.has(normName)) {
+      const dupEntry = seenNames.find((s) => {
+        const cmp = compareMarathiNames(name, s.name);
+        return cmp.confidence === "EXACT" || cmp.confidence === "HIGH";
+      });
+      if (dupEntry) {
         isDuplicateInCsv = true;
-        errors.push(`Duplicate name in CSV (already appears at row #${seenNames.get(normName)}). Process separately.`);
+        errors.push(`Duplicate Marathi name in CSV (matches row #${dupEntry.rowNumber} "${dupEntry.name}"). Process separately.`);
       } else {
-        seenNames.set(normName, rowNumber);
+        seenNames.push({ name, rowNumber });
       }
     }
 

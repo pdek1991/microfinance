@@ -7,6 +7,7 @@ import { fetchAllRows } from "@/lib/supabase/paginate";
 import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
 import { filterLatestLoansForCalculation } from "@/lib/calculations/user-edit-preview";
 import { getTodayIST } from "@/lib/calculations/date";
+import { marathiSearchIncludes } from "@/lib/names/marathi-match";
 import { syncTenureCompletions } from "@/lib/collections/backfill";
 import { createLoanWithScheduleSafe } from "@/lib/loans/create-loan";
 
@@ -46,7 +47,7 @@ export async function GET(request: NextRequest) {
           String(l.principal_amount).includes(q) ||
           String(l.daily_installment).includes(q) ||
           String(l.duration_days).includes(q) ||
-          (cust?.full_name ?? "").toLowerCase().includes(lower) ||
+          (cust?.full_name ? marathiSearchIncludes(cust.full_name, q) : false) ||
           (cust?.customer_code ?? "").toLowerCase().includes(lower) ||
           (cust?.mobile_number ?? "").toLowerCase().includes(lower) ||
           (cust?.address ?? "").toLowerCase().includes(lower)

@@ -1151,8 +1151,13 @@ export function UserManagementDialog({
                     </p>
                     <p className="mt-1 text-xs text-amber-900">
                       {lang === "mr"
-                        ? `कर्ज क्र. ${activeLoan.loan_code} • एकूण येणे ${formatINR(activeLoan.total_contractual_repayment)} • जमा ${formatINR(activeLoan.total_actual_received)} • बाकी ${formatINR(activeLoan.remaining_contractual_repayment)}`
-                        : `Loan ${activeLoan.loan_code} • Receivable ${formatINR(activeLoan.total_contractual_repayment)} • Received ${formatINR(activeLoan.total_actual_received)} • Pending ${formatINR(activeLoan.remaining_contractual_repayment)}`}
+                        ? `कर्ज क्र. ${activeLoan.loan_code} • दिले: ${formatDateDDMMYYYY(getLoanDisbursedDate(activeLoan.start_date))} • वसुली सुरू: ${formatDateDDMMYYYY(activeLoan.start_date)} • कालावधी: ${activeLoan.duration_days} दिवस`
+                        : `Loan ${activeLoan.loan_code} • Given: ${formatDateDDMMYYYY(getLoanDisbursedDate(activeLoan.start_date))} • Start: ${formatDateDDMMYYYY(activeLoan.start_date)} • Duration: ${activeLoan.duration_days}d`}
+                    </p>
+                    <p className="mt-0.5 text-xs text-amber-900">
+                      {lang === "mr"
+                        ? `एकूण येणे ${formatINR(activeLoan.total_contractual_repayment)} • जमा ${formatINR(activeLoan.total_actual_received)} • बाकी ${formatINR(activeLoan.remaining_contractual_repayment)} (बंद दिनांकाचा ${formatINR(activeLoan.daily_installment)} हप्ता धरून)`
+                        : `Receivable ${formatINR(activeLoan.total_contractual_repayment)} • Received ${formatINR(activeLoan.total_actual_received)} • Full Closure ${formatINR(activeLoan.remaining_contractual_repayment)} (includes closure-date installment of ${formatINR(activeLoan.daily_installment)})`}
                     </p>
                   </div>
 

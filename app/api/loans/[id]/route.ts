@@ -12,6 +12,7 @@ import {
   filterLatestLoansForCalculation,
   getLoanDisbursedDate,
 } from "@/lib/calculations/user-edit-preview";
+import { findMarathiCustomerMatches } from "@/lib/names/marathi-match";
 
 async function fetchPortfolioSnapshot(admin: ReturnType<typeof createAdminClient>) {
   const allLoans = await fetchAllRows<{
@@ -180,15 +181,14 @@ export async function PATCH(
       if (parsed.customer_name !== undefined) {
         const nextName = parsed.customer_name.trim();
         if (nextName.toLowerCase() !== existingCust.full_name.trim().toLowerCase()) {
-          const { data: dup } = await admin
-            .from("customers")
-            .select("id")
-            .ilike("full_name", nextName)
-            .neq("id", existingLoan.customer_id)
-            .maybeSingle();
+          const allOthers = await fetchAllRows<{ id: string; full_name: string; customer_code: string }>(() =>
+            admin.from("customers").select("id, full_name, customer_code").neq("id", existingLoan.customer_id).order("id", { ascending: true })
+          );
+          const lookup = findMarathiCustomerMatches(nextName, allOthers, existingLoan.customer_id);
+          const dup = lookup.exactMatch ?? lookup.highConfidenceMatch;
 
           if (dup) {
-            throw new Error(`DUPLICATE_CUSTOMER_NAME: Customer "${nextName}" already exists.`);
+            throw new Error(`DUPLICATE_CUSTOMER_NAME: Customer "${dup.full_name}" (${dup.customer_code}) already exists.`);
           }
         }
         if (nextName !== existingCust.full_name) {

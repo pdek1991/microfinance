@@ -7,6 +7,7 @@ import { apiErrorResponse } from "@/lib/api/response";
 import { fetchAllRows } from "@/lib/supabase/paginate";
 import { syncTenureCompletions } from "@/lib/collections/backfill";
 import { createLoanWithScheduleSafe } from "@/lib/loans/create-loan";
+import { findMarathiCustomerMatches, marathiSearchIncludes } from "@/lib/names/marathi-match";
 
 export async function GET(request: NextRequest) {
   try {
@@ -41,7 +42,7 @@ export async function GET(request: NextRequest) {
       const lower = q.toLowerCase();
       customers = customers.filter((c) => {
         const matchCustomer =
-          c.full_name.toLowerCase().includes(lower) ||
+          marathiSearchIncludes(c.full_name, q) ||
           c.customer_code.toLowerCase().includes(lower) ||
           (c.mobile_number ?? "").toLowerCase().includes(lower) ||
           (c.address ?? "").toLowerCase().includes(lower);
@@ -72,14 +73,41 @@ export async function POST(request: NextRequest) {
 
     const normalizedName = parsed.full_name.trim();
 
-    const { data: existingList } = await admin
-      .from("customers")
-      .select("*, loans(id, loan_code, status)")
-      .ilike("full_name", normalizedName);
-
-    const exactMatch = (existingList ?? []).find(
-      (c) => c.full_name.trim().toLowerCase() === normalizedName.toLowerCase()
+    const allExisting = await fetchAllRows<{
+      id: string;
+      customer_code: string;
+      full_name: string;
+      status: string;
+      loans: Array<{ id: string; loan_code: string; status: string }>;
+    }>(() =>
+      admin
+        .from("customers")
+        .select("id, customer_code, full_name, status, loans(id, loan_code, status)")
+        .order("id", { ascending: true })
     );
+
+    const marathiLookup = findMarathiCustomerMatches(normalizedName, allExisting);
+    const exactMatch = marathiLookup.exactMatch ?? marathiLookup.highConfidenceMatch;
+
+    if (!exactMatch && marathiLookup.uncertainMatches.length > 0 && !body?.confirm_distinct_name) {
+      const suggestions = marathiLookup.uncertainMatches
+        .map((m) => `${m.customer.full_name} (${m.customer.customer_code})`)
+        .join(", ");
+      return NextResponse.json(
+        {
+          error: "AMBIGUOUS_CUSTOMER",
+          message: `Similar Marathi name(s) found: ${suggestions}. Confirm if this is a different customer before creating.`,
+          message_mr: `याच्याशी साधर्म्य असणारे नाव आधीच आहे: ${suggestions}. कृपया खात्री करा.`,
+          uncertainMatches: marathiLookup.uncertainMatches.map((m) => ({
+            id: m.customer.id,
+            customer_code: m.customer.customer_code,
+            full_name: m.customer.full_name,
+            score: m.score,
+          })),
+        },
+        { status: 409 }
+      );
+    }
 
     let customer = exactMatch;
     const isBrandNewCustomer = !exactMatch;
@@ -126,9 +154,10 @@ export async function POST(request: NextRequest) {
 
     let createdLoan = null;
     if (
-      parsed.create_loan ||
-      parsed.plan_id ||
-      (parsed.principal_amount && parsed.daily_installment && parsed.duration_days)
+      customer &&
+      (parsed.create_loan ||
+        parsed.plan_id ||
+        (parsed.principal_amount && parsed.daily_installment && parsed.duration_days))
     ) {
       try {
         createdLoan = await createLoanWithScheduleSafe(admin, {

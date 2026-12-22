@@ -8,6 +8,7 @@ import {
   calculatePortfolioTotals,
   filterLatestLoansForCalculation,
 } from "@/lib/calculations/user-edit-preview";
+import { findMarathiCustomerMatches } from "@/lib/names/marathi-match";
 
 export async function GET(
   _request: NextRequest,
@@ -116,15 +117,14 @@ export async function PATCH(
       parsed.full_name &&
       parsed.full_name.trim().toLowerCase() !== existing.full_name.trim().toLowerCase()
     ) {
-      const { data: dup } = await admin
-        .from("customers")
-        .select("id")
-        .ilike("full_name", parsed.full_name.trim())
-        .neq("id", id)
-        .maybeSingle();
+      const allOthers = await fetchAllRows<{ id: string; full_name: string; customer_code: string }>(() =>
+        admin.from("customers").select("id, full_name, customer_code").neq("id", id).order("id", { ascending: true })
+      );
+      const lookup = findMarathiCustomerMatches(parsed.full_name.trim(), allOthers, id);
+      const dup = lookup.exactMatch ?? lookup.highConfidenceMatch;
       if (dup) {
         throw new Error(
-          `DUPLICATE_CUSTOMER_NAME: Customer "${parsed.full_name.trim()}" already exists.`
+          `DUPLICATE_CUSTOMER_NAME: Customer "${dup.full_name}" (${dup.customer_code}) already exists.`
         );
       }
     }

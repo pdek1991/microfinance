@@ -3,10 +3,13 @@ node_modules/
 .pnp
 .pnp.js
 
+
 # Environment variables (keep .env.example in git)
 .env*
 #!.env.example
 .env.example*
+
+vercel-recovery-codes*
 
 # Next.js / Build outputs
 .next/

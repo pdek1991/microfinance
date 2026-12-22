@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const todayIST = getTodayIST();
 
-    const fromDate = searchParams.get("from") || addDaysISO(todayIST, -13);
+    const fromDate = searchParams.get("from") || addDaysISO(todayIST, -6);
     const toDate = searchParams.get("to") || todayIST;
     const customerId = searchParams.get("customerId");
     const loanId = searchParams.get("loanId");
@@ -144,7 +144,7 @@ export async function GET(request: NextRequest) {
       let schedQuery = admin
         .from("collection_schedules")
         .select(
-          "id, scheduled_date, expected_amount, actual_received_amount, status, loan_id, customer_id"
+          "id, scheduled_date, expected_amount, actual_received_amount, status, loan_id, customer_id, customers(full_name), loans(loan_code)"
         )
         .gte("scheduled_date", fromDate)
         .lte("scheduled_date", toDate)
@@ -265,22 +265,59 @@ export async function GET(request: NextRequest) {
       b.date.localeCompare(a.date)
     );
 
-    // 6. Daily trend aggregation
-    const trendMap = new Map<string, { date: string; expected: number; actual: number }>();
-    for (const s of schedules) {
-      const entry = trendMap.get(s.scheduled_date) ?? {
-        date: s.scheduled_date,
-        expected: 0,
-        actual: 0,
-      };
-      if (s.status !== "CANCELLED") {
-        entry.expected += Number(s.expected_amount);
+    // 6. Daily trend aggregation (latest date at top + pending customer names for hover tooltip)
+    const trendMap = new Map<
+      string,
+      {
+        date: string;
+        expected: number;
+        actual: number;
+        pending: number;
+        pendingCustomers: Array<{
+          customer_id: string;
+          customer_name: string;
+          loan_code: string;
+          expected: number;
+          actual: number;
+          pending: number;
+        }>;
       }
-      entry.actual += Number(s.actual_received_amount);
-      trendMap.set(s.scheduled_date, entry);
+    >();
+    for (const s of schedules) {
+      if (s.status === "CANCELLED") continue;
+      if (supersededLoanIds.has(s.loan_id)) continue;
+      let entry = trendMap.get(s.scheduled_date);
+      if (!entry) {
+        entry = {
+          date: s.scheduled_date,
+          expected: 0,
+          actual: 0,
+          pending: 0,
+          pendingCustomers: [],
+        };
+        trendMap.set(s.scheduled_date, entry);
+      }
+      const exp = Number(s.expected_amount);
+      const act = Number(s.actual_received_amount);
+      const pend = Math.max(0, exp - act);
+      entry.expected += exp;
+      entry.actual += act;
+      entry.pending += pend;
+      if (pend > 0) {
+        const cObj = (Array.isArray(s.customers) ? s.customers[0] : s.customers) as { full_name?: string } | null;
+        const lObj = (Array.isArray(s.loans) ? s.loans[0] : s.loans) as { loan_code?: string } | null;
+        entry.pendingCustomers.push({
+          customer_id: String(s.customer_id),
+          customer_name: cObj?.full_name ?? "-",
+          loan_code: lObj?.loan_code ?? "-",
+          expected: exp,
+          actual: act,
+          pending: pend,
+        });
+      }
     }
     const dailyTrends = Array.from(trendMap.values()).sort((a, b) =>
-      a.date.localeCompare(b.date)
+      b.date.localeCompare(a.date)
     );
 
     return NextResponse.json({

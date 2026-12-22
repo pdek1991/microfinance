@@ -28,6 +28,65 @@
     @apply bg-background text-foreground antialiased;
     font-feature-settings: "tnum" 1;
   }
+
+  /* Consistent crisp tables across ALL pages: subtle row/col borders, zebra striping, bold larger sticky headers */
+  table {
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+
+  table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background-color: #eef2f6;
+    border-bottom: 2px solid #cbd5e1;
+    border-right: 1px solid #e2e8f0;
+    font-weight: 700;
+    font-size: 0.8rem;
+    line-height: 1.25rem;
+    color: #1e293b;
+    white-space: nowrap;
+  }
+
+  table thead th:last-child {
+    border-right: 0;
+  }
+
+  table tbody td {
+    border-bottom: 1px solid #e2e8f0;
+    border-right: 1px solid #edf2f7;
+  }
+
+  table tbody td:last-child {
+    border-right: 0;
+  }
+
+  table tbody tr:nth-child(even) {
+    background-color: #f8fafc;
+  }
+
+  table tbody tr:hover {
+    background-color: #eff6ff;
+  }
+}
+
+/* Sticky page-header utility below fixed/sticky AppShell top bar */
+.page-sticky-header {
+  position: sticky;
+  top: 124px;
+  z-index: 20;
+  background-color: rgba(248, 250, 252, 0.96);
+  backdrop-filter: blur(6px);
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+@media (min-width: 1280px) {
+  .page-sticky-header {
+    top: 56px;
+  }
 }
 
 @media print {
@@ -44,6 +103,9 @@
   body {
     background: #ffffff !important;
     color: #000000 !important;
+  }
+  table thead th {
+    position: static;
   }
   .notebook-ledger-table {
     font-size: 9.5px !important;

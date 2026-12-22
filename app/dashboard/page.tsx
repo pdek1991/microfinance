@@ -29,13 +29,68 @@ import {
   ArrowRight,
   Layers,
   Award,
-  RefreshCw,
+  FileCheck2,
 } from "lucide-react";
+
+interface PendingCustomerHint {
+  customer_id: string;
+  customer_name: string;
+  loan_code: string;
+  expected: number;
+  actual: number;
+  pending: number;
+}
 
 interface DailyTrendRow {
   date: string;
   expected: number;
   actual: number;
+  pending: number;
+  pendingCustomers: PendingCustomerHint[];
+}
+
+function MiniPieChart({ expected, actual }: { expected: number; actual: number }) {
+  const size = 48;
+  const r = 18;
+  const circ = 2 * Math.PI * r;
+  const ratio = expected > 0 ? Math.min(1, Math.max(0, actual / expected)) : actual > 0 ? 1 : 0;
+  const isShort = actual < expected;
+  const collectedDash = ratio * circ;
+  const pendingDash = Math.max(0, circ - collectedDash);
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 48 48" className="shrink-0">
+      <circle cx="24" cy="24" r={r} fill="none" stroke={isShort ? "#fecaca" : "#e2e8f0"} strokeWidth="9" />
+      {pendingDash > 0 && isShort && (
+        <circle
+          cx="24"
+          cy="24"
+          r={r}
+          fill="none"
+          stroke="#dc2626"
+          strokeWidth="9"
+          strokeDasharray={`${pendingDash} ${circ}`}
+          strokeDashoffset={-collectedDash}
+          transform="rotate(-90 24 24)"
+        />
+      )}
+      {collectedDash > 0 && (
+        <circle
+          cx="24"
+          cy="24"
+          r={r}
+          fill="none"
+          stroke="#10b981"
+          strokeWidth="9"
+          strokeDasharray={`${collectedDash} ${circ}`}
+          transform="rotate(-90 24 24)"
+        />
+      )}
+      <text x="24" y="27" textAnchor="middle" className="fill-slate-800 text-[9px] font-bold">
+        {Math.round(ratio * 100)}%
+      </text>
+    </svg>
+  );
 }
 
 export default function DashboardPage() {
@@ -43,7 +98,7 @@ export default function DashboardPage() {
   const { profile } = useAuth();
   const router = useRouter();
   const todayIST = getTodayIST();
-  const [fromDate, setFromDate] = useState(addDaysISO(todayIST, -13));
+  const [fromDate, setFromDate] = useState(addDaysISO(todayIST, -6));
   const [toDate, setToDate] = useState(todayIST);
   const [kpis, setKpis] = useState<DashboardKPIs | null>(null);
   const [notReceivedItems, setNotReceivedItems] = useState<DashboardNotReceivedItem[]>([]);
@@ -52,9 +107,8 @@ export default function DashboardPage() {
   const [mismatchLoans, setMismatchLoans] = useState<DashboardMismatchItem[]>([]);
   const [trends, setTrends] = useState<DailyTrendRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [syncing, setSyncing] = useState(false);
-  const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [showUnapprovedPopup, setShowUnapprovedPopup] = useState(true);
+  const [hoveredTrendDate, setHoveredTrendDate] = useState<string | null>(null);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -80,31 +134,7 @@ export default function DashboardPage() {
     loadDashboard();
   }, [loadDashboard]);
 
-  const handleSyncFromStart = async () => {
-    setSyncing(true);
-    setSyncMessage(null);
-    try {
-      const res = await fetch("/api/collections/backfill", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ up_to_date: todayIST, auto_approve_dates: false }),
-      });
-      const data = await res.json();
-      if (res.ok && data.result) {
-        setSyncMessage(
-          lang === "mr"
-            ? `सिंक पूर्ण: ${data.result.paymentsInserted} पेमेंट्स नोंदवली, ${data.result.loansClosed} कर्जे पूर्ण बंद.`
-            : `Synced: ${data.result.paymentsInserted} payments marked paid, ${data.result.loansClosed} loans closed.`
-        );
-        await loadDashboard();
-      }
-    } finally {
-      setSyncing(false);
-    }
-  };
-
   const isAdmin = profile?.role === "ADMIN";
-  const maxTrend = Math.max(1, ...trends.map((d) => Math.max(d.expected, d.actual)));
 
   const closureBadgeLabel = (type: DashboardCompletedLoanItem["closure_type"]) => {
     if (type === "PRECLOSURE") return lang === "mr" ? "मुदतपूर्व बंद" : "Preclosure";
@@ -116,7 +146,7 @@ export default function DashboardPage() {
     <AppShell>
       <div className="space-y-5">
         {/* Header */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="page-sticky-header flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">{t.dashboard.title}</h1>
             <p className="text-xs text-slate-500 sm:text-sm">{t.dashboard.subtitle}</p>
@@ -170,12 +200,6 @@ export default function DashboardPage() {
           </div>
         )}
 
-        {syncMessage && (
-          <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
-            {syncMessage}
-          </div>
-        )}
-
         {/* Quick Actions (Mobile Touch-Friendly) */}
         <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
           <Link href="/collections" className="w-full sm:w-auto">
@@ -205,16 +229,12 @@ export default function DashboardPage() {
             </Button>
           </Link>
           {isAdmin && (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={syncing}
-              onClick={handleSyncFromStart}
-              className="col-span-2 h-10 gap-1.5 sm:col-span-1 sm:w-auto"
-            >
-              <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
-              {t.dashboard.syncFromStart}
-            </Button>
+            <Link href="/reconciliation" className="col-span-2 w-full sm:col-span-1 sm:w-auto">
+              <Button size="sm" variant="outline" className="h-10 w-full gap-1.5 sm:w-auto">
+                <FileCheck2 className="h-4 w-4" />
+                {lang === "mr" ? "PDF तारीख जुळणी" : "PDF Reconciliation"}
+              </Button>
+            </Link>
           )}
         </div>
 
@@ -407,40 +427,73 @@ export default function DashboardPage() {
               </Card>
             )}
 
-            {/* Daily Trend Bar Chart */}
+            {/* Daily Collection Trend — Compact Pie Charts (Latest Date on Top, Hover for Pending Names) */}
             <Card>
-              <CardHeader>
-                <CardTitle className="text-base">{t.dashboard.dailyTrend}</CardTitle>
+              <CardHeader className="pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="text-base">{t.dashboard.dailyTrend}</CardTitle>
+                  <span className="text-[11px] text-slate-500">
+                    {lang === "mr"
+                      ? "लाल भाग = अपेक्षितपेक्षा कमी वसुली (बाकी नावांसाठी माउस न्या / टॅप करा)"
+                      : "Red = below expected (hover or tap a day to see pending customer names)"}
+                  </span>
+                </div>
               </CardHeader>
               <CardContent>
                 {trends.length === 0 ? (
                   <p className="text-sm text-slate-500">{t.common.noData}</p>
                 ) : (
-                  <div className="space-y-3">
-                    {trends.map((row) => (
-                      <div key={row.date} className="space-y-1 text-xs">
-                        <div className="flex justify-between font-medium text-slate-700">
-                          <span>{formatDateDDMMYYYY(row.date)}</span>
-                          <span>
-                            {lang === "mr" ? "अपेक्षित" : "Exp"}: {formatINR(row.expected)} |{" "}
-                            {lang === "mr" ? "जमा" : "Act"}:{" "}
-                            <strong className="text-emerald-700">{formatINR(row.actual)}</strong>
-                          </span>
-                        </div>
-                        <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
-                          <div className="relative h-full w-full">
-                            <div
-                              className="absolute left-0 top-0 h-full bg-slate-300"
-                              style={{ width: `${Math.min(100, (row.expected / maxTrend) * 100)}%` }}
-                            />
-                            <div
-                              className="absolute left-0 top-0 h-full bg-emerald-600"
-                              style={{ width: `${Math.min(100, (row.actual / maxTrend) * 100)}%` }}
-                            />
+                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                    {trends.map((row) => {
+                      const pendingVal = Math.max(0, row.expected - row.actual);
+                      const isShort = pendingVal > 0;
+                      const isOpen = hoveredTrendDate === row.date;
+                      return (
+                        <div
+                          key={row.date}
+                          onMouseEnter={() => setHoveredTrendDate(row.date)}
+                          onMouseLeave={() => setHoveredTrendDate((cur) => (cur === row.date ? null : cur))}
+                          onClick={() => setHoveredTrendDate((cur) => (cur === row.date ? null : row.date))}
+                          className={`relative flex items-center gap-3 rounded-lg border p-3 text-xs transition cursor-pointer ${
+                            isShort
+                              ? "border-rose-300 bg-rose-50/50 hover:border-rose-500"
+                              : "border-emerald-200 bg-emerald-50/30 hover:border-emerald-400"
+                          }`}
+                        >
+                          <MiniPieChart expected={row.expected} actual={row.actual} />
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <p className="font-bold text-slate-900">{formatDateDDMMYYYY(row.date)}</p>
+                            <p className="text-[11px] text-slate-600">
+                              {lang === "mr" ? "अपेक्षित" : "Exp"}: <strong>{formatINR(row.expected)}</strong>
+                            </p>
+                            <p className="text-[11px] text-emerald-700">
+                              {lang === "mr" ? "जमा" : "Rec"}: <strong>{formatINR(row.actual)}</strong>
+                            </p>
+                            <p className={`text-[11px] font-semibold ${isShort ? "text-rose-700" : "text-slate-500"}`}>
+                              {lang === "mr" ? "बाकी" : "Pend"}: {formatINR(pendingVal)}
+                            </p>
                           </div>
+
+                          {isOpen && isShort && row.pendingCustomers?.length > 0 && (
+                            <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-48 overflow-y-auto rounded-lg border border-rose-300 bg-white p-2.5 shadow-xl">
+                              <p className="mb-1 text-[11px] font-bold text-rose-800">
+                                {lang === "mr"
+                                  ? `बाकी ग्राहक (${row.pendingCustomers.length})`
+                                  : `Pending Customers (${row.pendingCustomers.length})`}
+                              </p>
+                              <ul className="space-y-1 text-[11px] text-slate-700">
+                                {row.pendingCustomers.map((pc) => (
+                                  <li key={`${row.date}-${pc.loan_code}`} className="flex justify-between gap-2 border-b border-slate-100 pb-0.5 last:border-0">
+                                    <span className="truncate font-medium">{pc.customer_name}</span>
+                                    <span className="shrink-0 font-semibold text-rose-700">{formatINR(pc.pending)}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </CardContent>

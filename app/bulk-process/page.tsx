@@ -31,6 +31,7 @@ interface PreviewResponse {
     newCount: number;
     existingClosedCount: number;
     duplicateActiveCount: number;
+    uncertainCount?: number;
     errorCount: number;
     backDatedCount: number;
     hasBackDated: boolean;
@@ -38,6 +39,7 @@ interface PreviewResponse {
 }
 
 interface CommitSummary {
+  batchId?: string;
   totalRows: number;
   succeededCount: number;
   newCustomersCreated: number;
@@ -50,6 +52,7 @@ interface CommitSummary {
   totalPaidTillDate: number;
   totalPending: number;
   markPaidFromStart: boolean;
+  auditEntriesGenerated?: number;
 }
 
 interface CommitResultRow {
@@ -59,6 +62,8 @@ interface CommitResultRow {
   loanCode: string | null;
   termNumber: number | null;
   closedPreviousLoanCode: string | null;
+  closureDate?: string | null;
+  closureAmount?: number | null;
   principalAmount: number;
   recoveryAmount: number;
   paidTillDate: number;
@@ -82,6 +87,8 @@ export default function BulkProcessPage() {
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [markPaidFromStart, setMarkPaidFromStart] = useState(true);
   const [duplicateActions, setDuplicateActions] = useState<Record<string, "skip" | "close_and_renew">>({});
+  const [closureDates, setClosureDates] = useState<Record<string, string>>({});
+  const [uncertainActions, setUncertainActions] = useState<Record<string, "use_existing" | "create_new" | "skip">>({});
 
   const [commitSummary, setCommitSummary] = useState<CommitSummary | null>(null);
   const [commitResults, setCommitResults] = useState<CommitResultRow[]>([]);
@@ -110,12 +117,20 @@ export default function BulkProcessPage() {
       }
       setPreview(data);
       const defaultDupActions: Record<string, "skip" | "close_and_renew"> = {};
+      const defaultClosureDates: Record<string, string> = {};
+      const defaultUncertain: Record<string, "use_existing" | "create_new" | "skip"> = {};
       for (const r of (data.rows ?? []) as EnrichedBulkPreviewRow[]) {
         if (r.classification === "DUPLICATE_ACTIVE") {
           defaultDupActions[r.rowKey] = "skip";
+          defaultClosureDates[r.rowKey] = r.loanStartDate || data.todayIST;
+        }
+        if (r.classification === "UNCERTAIN_MATCH") {
+          defaultUncertain[r.rowKey] = "skip";
         }
       }
       setDuplicateActions(defaultDupActions);
+      setClosureDates(defaultClosureDates);
+      setUncertainActions(defaultUncertain);
       setMarkPaidFromStart(true);
       setStage("preview");
     } finally {
@@ -137,7 +152,15 @@ export default function BulkProcessPage() {
 
     for (const r of preview.rows) {
       if (r.classification === "ERROR") continue;
-      if (r.classification === "DUPLICATE_ACTIVE") {
+      if (r.classification === "UNCERTAIN_MATCH") {
+        const ua = uncertainActions[r.rowKey] ?? "skip";
+        if (ua === "skip") {
+          skipCount += 1;
+          continue;
+        }
+        if (ua === "create_new") newCount += 1;
+        else renewCount += 1;
+      } else if (r.classification === "DUPLICATE_ACTIVE") {
         const choice = duplicateActions[r.rowKey] ?? "skip";
         if (choice !== "close_and_renew") {
           skipCount += 1;
@@ -171,7 +194,7 @@ export default function BulkProcessPage() {
       totalEstimatedPending: Math.max(0, totalRecovery - totalEstimatedPaid),
       totalOldRemainingToClose,
     };
-  }, [preview, duplicateActions, markPaidFromStart]);
+  }, [preview, duplicateActions, uncertainActions, markPaidFromStart]);
 
   const handleCommit = async () => {
     setErrorMsg(null);
@@ -185,6 +208,8 @@ export default function BulkProcessPage() {
           csvText,
           markPaidFromStart,
           duplicateActions,
+          closureDates,
+          uncertainActions,
         }),
       });
       const data = await res.json();
@@ -561,9 +586,12 @@ export default function BulkProcessPage() {
                               </span>
                             )}
                             {r.classification === "DUPLICATE_ACTIVE" && r.existingActiveLoan && (
-                              <div className="space-y-1">
+                              <div className="space-y-1.5 min-w-[230px]">
                                 <p className="text-[10px] font-semibold text-amber-900">
-                                  Active: {r.existingActiveLoan.loan_code} ({formatINR(r.existingActiveLoan.remaining_contractual_repayment)} due)
+                                  Matched: {r.matchedExistingName} ({r.existingCustomerCode}) • Active: {r.existingActiveLoan.loan_code}
+                                </p>
+                                <p className="text-[10px] text-slate-600">
+                                  Old: {formatINR(r.existingActiveLoan.principal_amount)} | Paid: {formatINR(r.existingActiveLoan.total_actual_received)} | Full Closure: <strong className="text-rose-700">{formatINR(r.existingActiveLoan.remaining_contractual_repayment)}</strong>
                                 </p>
                                 <select
                                   value={duplicateActions[r.rowKey] ?? "skip"}
@@ -573,7 +601,7 @@ export default function BulkProcessPage() {
                                       [r.rowKey]: e.target.value as "skip" | "close_and_renew",
                                     })
                                   }
-                                  className="rounded border border-amber-400 bg-white px-1.5 py-1 text-[11px] font-medium"
+                                  className="w-full rounded border border-amber-400 bg-white px-1.5 py-1 text-[11px] font-medium"
                                 >
                                   <option value="skip">
                                     {lang === "mr" ? "वगळा (स्वतंत्रपणे करा)" : "Skip (process separately)"}
@@ -581,8 +609,57 @@ export default function BulkProcessPage() {
                                   <option value="close_and_renew">
                                     {lang === "mr"
                                       ? `जुने बंद करा व Term #${r.nextTermNumber} सुरू करा`
-                                      : `Close old & start Term #${r.nextTermNumber}`}
+                                      : `Preclose old & start Term #${r.nextTermNumber}`}
                                   </option>
+                                </select>
+                                {duplicateActions[r.rowKey] === "close_and_renew" && (
+                                  <div className="space-y-1 rounded border border-amber-300 bg-white p-1.5 text-[10px]">
+                                    <label className="block font-semibold text-slate-700">
+                                      {lang === "mr" ? "बंद दिनांक:" : "Closure Date:"}
+                                      <input
+                                        type="date"
+                                        value={closureDates[r.rowKey] ?? r.loanStartDate}
+                                        onChange={(e) =>
+                                          setClosureDates({
+                                            ...closureDates,
+                                            [r.rowKey]: e.target.value,
+                                          })
+                                        }
+                                        className="ml-1 rounded border px-1 py-0.5 text-[10px]"
+                                      />
+                                    </label>
+                                    <p className="text-slate-600">
+                                      {lang === "mr"
+                                        ? `या तारखेचा हप्ता (${formatINR(r.existingActiveLoan.daily_installment)}) धरून संपूर्ण ${formatINR(r.existingActiveLoan.remaining_contractual_repayment)} जमा होतील.`
+                                        : `Closure-date installment (${formatINR(r.existingActiveLoan.daily_installment)}) is included in full closure ${formatINR(r.existingActiveLoan.remaining_contractual_repayment)}.`}
+                                    </p>
+                                    {(closureDates[r.rowKey] ?? r.loanStartDate) > r.dailyCollectionStartDate && (
+                                      <p className="font-bold text-rose-700">
+                                        ⚠ New collection start should be on/after closure date!
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                            {r.classification === "UNCERTAIN_MATCH" && (
+                              <div className="space-y-1 min-w-[200px]">
+                                <p className="text-[10px] font-bold text-purple-900">
+                                  Similar Marathi name: {r.uncertainMatches.map((m) => `${m.customer_code} ${m.full_name} (${m.score}%)`).join(", ")}
+                                </p>
+                                <select
+                                  value={uncertainActions[r.rowKey] ?? "skip"}
+                                  onChange={(e) =>
+                                    setUncertainActions({
+                                      ...uncertainActions,
+                                      [r.rowKey]: e.target.value as "use_existing" | "create_new" | "skip",
+                                    })
+                                  }
+                                  className="w-full rounded border border-purple-400 bg-white px-1.5 py-1 text-[11px] font-medium"
+                                >
+                                  <option value="skip">Skip (review manually)</option>
+                                  <option value="use_existing">Same customer (keep existing ID)</option>
+                                  <option value="create_new">Different person (create new)</option>
                                 </select>
                               </div>
                             )}
@@ -714,6 +791,11 @@ export default function BulkProcessPage() {
                   <Link href="/customers"><Button size="sm">{t.nav.customers}</Button></Link>
                   <Link href="/loans"><Button size="sm" variant="outline">{t.nav.loans}</Button></Link>
                   <Link href="/dashboard"><Button size="sm" variant="outline">{t.nav.dashboard}</Button></Link>
+                  {commitSummary.batchId && (
+                    <Link href={`/audit-logs?batchId=${encodeURIComponent(commitSummary.batchId)}`}>
+                      <Button size="sm" variant="outline">Audit Logs ({commitSummary.auditEntriesGenerated ?? 0})</Button>
+                    </Link>
+                  )}
                   <Button size="sm" variant="secondary" onClick={resetAll}>
                     {lang === "mr" ? "आणखी CSV इम्पोर्ट करा" : "Import Another CSV"}
                   </Button>
