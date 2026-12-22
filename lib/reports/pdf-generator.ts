@@ -66,17 +66,26 @@ function resolveFontPaths(): { regular: string | null; bold: string | null } {
 
 function attachPageNumbers(doc: PDFKit.PDFDocument) {
   const range = doc.bufferedPageRange();
-  for (let i = range.start; i < range.start + range.count; i++) {
+  const totalPages = range.count;
+  for (let i = range.start; i < range.start + totalPages; i++) {
     doc.switchToPage(i);
+    const savedBottom = doc.page.margins.bottom;
+    // Prevent PDFKit from auto-adding trailing blank pages when drawing footer near bottom edge
+    doc.page.margins.bottom = 0;
     doc
       .fontSize(8)
       .fillColor("#64748b")
       .text(
-        `Page ${i + 1} / ${range.count}`,
+        `Page ${i + 1} / ${totalPages}`,
         doc.page.margins.left,
-        doc.page.height - 28,
-        { align: "right", width: doc.page.width - doc.page.margins.left - doc.page.margins.right }
+        doc.page.height - 22,
+        {
+          align: "right",
+          width: doc.page.width - doc.page.margins.left - doc.page.margins.right,
+          lineBreak: false,
+        }
       );
+    doc.page.margins.bottom = savedBottom;
   }
 }
 
@@ -385,6 +394,7 @@ export interface AllUsersTransactionsPdfInput {
   fromISO: string;
   toISO: string;
   approvalStatus?: "APPROVED" | "PENDING" | "MIXED";
+  separatePagePerUser?: boolean;
   totals: {
     totalUsers: number;
     paidCount: number;
@@ -549,11 +559,19 @@ export async function generateAllUsersTransactionsPdf(
 
       let y = kpiY + 52;
 
-      // 3. For single-day reports, include a colorful All-Users Daily Status Summary Table first
+      // 3. Summary Overview Table (for single-day OR separate-page-per-user executive summary)
       const isSingleDay = input.fromISO === input.toISO;
-      if (isSingleDay && input.users.length > 0) {
+      const useSeparatePages = input.separatePagePerUser ?? !isSingleDay;
+
+      if ((isSingleDay || useSeparatePages) && input.users.length > 0) {
         doc.fillColor("#0f172a").font(boldFont).fontSize(9.5).text(
-          isMr ? "सर्व ग्राहकांची दैनिक स्थिती सारांश" : "All Users Daily Transaction Status Summary",
+          isMr
+            ? isSingleDay
+              ? "सर्व ग्राहकांची दैनिक स्थिती सारांश"
+              : "सर्व ग्राहकांचा मासिक सारांश (प्रत्येक ग्राहक स्वतंत्र पानावर)"
+            : isSingleDay
+            ? "All Users Daily Transaction Status Summary"
+            : "All Users Period Summary (Each User on Separate Page)",
           left,
           y
         );
@@ -561,8 +579,12 @@ export async function generateAllUsersTransactionsPdf(
 
         const sCols = [22, 130, 56, 56, 56, 62, 68, pageWidth - 450];
         const sHeaders = isMr
-          ? ["क्र.", "ग्राहक नाव", "कर्ज क्र.", "अपेक्षित", "जमा", "बाकी", "स्थिती", "जुळणी"]
-          : ["Sr", "Customer Name", "Loan ID", "Expected", "Paid", "Pending", "Status", "Match"];
+          ? isSingleDay
+            ? ["क्र.", "ग्राहक नाव", "कर्ज क्र.", "अपेक्षित", "जमा", "बाकी", "स्थिती", "जुळणी"]
+            : ["क्र.", "ग्राहक नाव", "कर्ज क्र.", "एकूण येणे", "कालावधी जमा", "बाकी", "स्थिती", "जुळणी"]
+          : isSingleDay
+          ? ["Sr", "Customer Name", "Loan ID", "Expected", "Paid", "Pending", "Status", "Match"]
+          : ["Sr", "Customer Name", "Loan ID", "Receivable", "Period Paid", "Pending", "Status", "Match"];
 
         const drawSummaryHeader = (yPos: number) => {
           doc.rect(left, yPos, pageWidth, 16).fill("#1e293b");
@@ -578,14 +600,17 @@ export async function generateAllUsersTransactionsPdf(
         y = drawSummaryHeader(y);
 
         input.users.forEach((u, idx) => {
-          if (y > bottomLimit) {
+          if (y > bottomLimit - 15) {
             doc.addPage();
             y = drawSummaryHeader(doc.page.margins.top);
           }
 
           const row = u.dailyRows[0];
-          const dayStatus = row?.status ?? (u.status === "COMPLETED" || u.status === "PRECLOSED" ? u.status : "PENDING");
+          const dayStatus = isSingleDay
+            ? row?.status ?? (u.status === "COMPLETED" || u.status === "PRECLOSED" ? u.status : "PENDING")
+            : u.status;
           const colors = getStatusColors(dayStatus);
+          const periodPaidSum = u.dailyRows.reduce((acc, dr) => acc + dr.paidAmount, 0);
 
           doc.rect(left, y, pageWidth, 15).fill(idx % 2 === 1 ? "#f8fafc" : "#ffffff");
           doc.rect(left, y, pageWidth, 15).stroke("#e2e8f0");
@@ -602,8 +627,12 @@ export async function generateAllUsersTransactionsPdf(
             String(idx + 1),
             u.customerName,
             u.loanCode,
-            row ? formatINR(row.expectedAmount) : formatINR(u.dailyInstallment),
-            row ? formatINR(row.paidAmount) : "₹0",
+            isSingleDay
+              ? row
+                ? formatINR(row.expectedAmount)
+                : formatINR(u.dailyInstallment)
+              : formatINR(u.totalContractualRepayment),
+            isSingleDay ? (row ? formatINR(row.paidAmount) : "₹0") : formatINR(periodPaidSum),
             formatINR(u.remainingContractualRepayment),
             dayStatus,
             matchText,
@@ -632,20 +661,22 @@ export async function generateAllUsersTransactionsPdf(
         y += 14;
       }
 
-      // 4. Per-User Heading + Daily Payments Table (for all selected dates)
-      if (y > bottomLimit - 45) {
-        doc.addPage();
-        y = doc.page.margins.top;
-      }
+      // 4. Per-User Heading + Daily Payments Table (each user on a separate A4 page when useSeparatePages is true)
+      if (!useSeparatePages) {
+        if (y > bottomLimit - 45) {
+          doc.addPage();
+          y = doc.page.margins.top;
+        }
 
-      doc.fillColor("#0f172a").font(boldFont).fontSize(10).text(
-        isMr
-          ? "ग्राहकनिहाय दैनिक व्यवहार तपशील (प्रत्येक ग्राहकाच्या नावाखाली)"
-          : "Per-User Daily Payment Transactions",
-        left,
-        y
-      );
-      y += 15;
+        doc.fillColor("#0f172a").font(boldFont).fontSize(10).text(
+          isMr
+            ? "ग्राहकनिहाय दैनिक व्यवहार तपशील (प्रत्येक ग्राहकाच्या नावाखाली)"
+            : "Per-User Daily Payment Transactions",
+          left,
+          y
+        );
+        y += 15;
+      }
 
       const uCols = [56, 26, 52, 54, 46, 58, 58, 66, pageWidth - 416];
       const uHeaders = isMr
@@ -663,9 +694,12 @@ export async function generateAllUsersTransactionsPdf(
         return yPos + 14;
       };
 
-      for (const user of input.users) {
-        // Need room for user heading (22) + summary bar (16) + table header (14) + at least 1 row (14) = ~66pt
-        if (y > bottomLimit - 68) {
+      input.users.forEach((user, userIdx) => {
+        if (useSeparatePages) {
+          doc.addPage();
+          y = doc.page.margins.top;
+        } else if (y > bottomLimit - 68) {
+          // Need room for user heading (22) + summary bar (16) + table header (14) + at least 1 row (14) = ~66pt
           doc.addPage();
           y = doc.page.margins.top;
         }
@@ -679,66 +713,158 @@ export async function generateAllUsersTransactionsPdf(
           ? "#1e40af"
           : "#1e3a8a";
 
-        doc.roundedRect(left, y, pageWidth, 20, 3).fill(headBg);
-        doc.fillColor("#ffffff").font(boldFont).fontSize(9).text(
-          `${user.customerName} (${user.customerCode} • ${user.loanCode} • T${user.termNumber})`,
+        doc.roundedRect(left, y, pageWidth, 24, 3).fill(headBg);
+        doc.fillColor("#ffffff").font(boldFont).fontSize(10).text(
+          `${userIdx + 1}. ${user.customerName} (${user.customerCode} • ${user.loanCode} • T${user.termNumber})`,
           left + 8,
-          y + 5,
-          { width: pageWidth - 150, lineBreak: false, ellipsis: true }
+          y + 6,
+          { width: pageWidth - 154, lineBreak: false, ellipsis: true }
         );
         const statusBadgeLabel = user.closureReason
           ? `${user.status} • ${user.closureReason}`
           : user.status;
-        doc.fillColor("#fef08a").font(boldFont).fontSize(7.5).text(statusBadgeLabel, left + pageWidth - 142, y + 6, {
-          width: 134,
+        doc.fillColor("#fef08a").font(boldFont).fontSize(7.5).text(statusBadgeLabel, left + pageWidth - 144, y + 8, {
+          width: 136,
           align: "right",
           lineBreak: false,
           ellipsis: true,
         });
-        y += 20;
+        y += 26;
 
-        // Sub-summary line under user heading
+        // Detailed User Card Header (especially clear on separate-page-per-user mode)
         const subBg = user.isMismatch ? "#fff1f2" : "#f8fafc";
-        doc.rect(left, y, pageWidth, 16).fillAndStroke(subBg, "#cbd5e1");
-        const mismatchMsg = user.isMismatch
-          ? ` | ${isMr ? "विसंगती" : "MISMATCH"}: ${user.daysCompleted}d × ${formatINR(user.dailyInstallment)} = ${formatINR(user.expectedByDays)} vs ${formatINR(user.totalActualReceived)}`
-          : "";
-        doc
-          .fillColor(user.isMismatch ? "#be123c" : "#334155")
-          .font(user.isMismatch ? boldFont : regularFont)
-          .fontSize(6.8)
-          .text(
-            `${isMr ? "मुद्दल" : "Loan"}: ${formatINR(user.principalAmount)} | ${isMr ? "दैनिक" : "Daily"}: ${formatINR(user.dailyInstallment)} × ${user.durationDays}d | ${isMr ? "एकूण जमा" : "Paid"}: ${formatINR(user.totalActualReceived)} | ${isMr ? "बाकी" : "Pending"}: ${formatINR(user.remainingContractualRepayment)}${mismatchMsg}`,
-            left + 6,
-            y + 4.5,
-            { width: pageWidth - 12, lineBreak: false, ellipsis: true }
+        if (useSeparatePages) {
+          const periodExpected = user.dailyRows.reduce((acc, r) => acc + r.expectedAmount, 0);
+          const periodCollected = user.dailyRows.reduce((acc, r) => acc + r.paidAmount, 0);
+          doc.roundedRect(left, y, pageWidth, 50, 3).fillAndStroke(subBg, "#cbd5e1");
+
+          const colA = left + 8;
+          const colB = left + pageWidth * 0.36;
+          const colC = left + pageWidth * 0.7;
+
+          doc.fillColor("#334155").font(regularFont).fontSize(7.5);
+          doc.text(
+            `${isMr ? "कर्ज योजना" : "Plan"}: ${user.planName}`,
+            colA,
+            y + 6,
+            { width: pageWidth * 0.33, lineBreak: false, ellipsis: true }
           );
-        y += 16;
+          doc.text(
+            `${isMr ? "वसुली सुरू" : "Collection Start"}: ${formatDateDDMMYYYY(user.startDateISO)}`,
+            colA,
+            y + 19,
+            { width: pageWidth * 0.33, lineBreak: false }
+          );
+          doc.text(
+            `${isMr ? "अपेक्षित समाप्ती" : "End Date"}: ${formatDateDDMMYYYY(user.expectedEndDateISO)}${user.closedDateISO ? ` (${isMr ? "बंद" : "Closed"}: ${formatDateDDMMYYYY(user.closedDateISO)})` : ""}`,
+            colA,
+            y + 32,
+            { width: pageWidth * 0.35, lineBreak: false, ellipsis: true }
+          );
+
+          doc.text(
+            `${isMr ? "मुद्दल रक्कम" : "Principal"}: ${formatINR(user.principalAmount)}`,
+            colB,
+            y + 6,
+            { width: pageWidth * 0.32, lineBreak: false }
+          );
+          doc.text(
+            `${isMr ? "दैनिक हप्ता × दिवस" : "Daily × Days"}: ${formatINR(user.dailyInstallment)} × ${user.durationDays}d`,
+            colB,
+            y + 19,
+            { width: pageWidth * 0.32, lineBreak: false }
+          );
+          doc.font(boldFont).fillColor("#0f172a").text(
+            `${isMr ? "एकूण येणे" : "Total Receivable"}: ${formatINR(user.totalContractualRepayment)}`,
+            colB,
+            y + 32,
+            { width: pageWidth * 0.32, lineBreak: false }
+          );
+
+          doc.font(boldFont).fillColor("#047857").text(
+            `${isMr ? "या कालावधीत जमा" : "Period Paid"}: ${formatINR(periodCollected)} / ${formatINR(periodExpected)}`,
+            colC,
+            y + 6,
+            { width: pageWidth * 0.28, lineBreak: false, ellipsis: true }
+          );
+          doc.text(
+            `${isMr ? "एकूण जमा" : "Total Paid"}: ${formatINR(user.totalActualReceived)}`,
+            colC,
+            y + 19,
+            { width: pageWidth * 0.28, lineBreak: false }
+          );
+          doc.fillColor(user.remainingContractualRepayment > 0 ? "#b45309" : "#047857").text(
+            `${isMr ? "एकूण बाकी" : "Remaining"}: ${formatINR(user.remainingContractualRepayment)}`,
+            colC,
+            y + 32,
+            { width: pageWidth * 0.28, lineBreak: false }
+          );
+          y += 54;
+
+          doc.fillColor("#475569").font(regularFont).fontSize(7.5).text(
+            `${isMr ? "अहवाल कालावधी" : "Report Period"}: ${periodText} (${user.dailyRows.length} ${isMr ? "दिवस" : "days"})`,
+            left,
+            y
+          );
+          y += 12;
+
+          if (user.isMismatch) {
+            const diffText =
+              user.status === "PRECLOSED"
+                ? `${isMr ? "मुदतपूर्व बंद तफावत" : "PRECLOSURE MISMATCH"}: ${isMr ? "येणे" : "Receivable"} ${formatINR(user.totalContractualRepayment)} vs ${isMr ? "जमा" : "Paid"} ${formatINR(user.totalActualReceived)}`
+                : `${isMr ? "विसंगती" : "MISMATCH"}: ${user.daysCompleted}d × ${formatINR(user.dailyInstallment)} = ${formatINR(user.expectedByDays)} vs ${formatINR(user.totalActualReceived)}`;
+            doc.roundedRect(left, y, pageWidth, 16, 2).fillAndStroke("#ffe4e6", "#fda4af");
+            doc.fillColor("#be123c").font(boldFont).fontSize(7.2).text(diffText, left + 6, y + 4.5, {
+              width: pageWidth - 12,
+              lineBreak: false,
+              ellipsis: true,
+            });
+            y += 20;
+          }
+        } else {
+          doc.rect(left, y, pageWidth, 16).fillAndStroke(subBg, "#cbd5e1");
+          const mismatchMsg = user.isMismatch
+            ? ` | ${isMr ? "विसंगती" : "MISMATCH"}: ${user.daysCompleted}d × ${formatINR(user.dailyInstallment)} = ${formatINR(user.expectedByDays)} vs ${formatINR(user.totalActualReceived)}`
+            : "";
+          doc
+            .fillColor(user.isMismatch ? "#be123c" : "#334155")
+            .font(user.isMismatch ? boldFont : regularFont)
+            .fontSize(6.8)
+            .text(
+              `${isMr ? "मुद्दल" : "Loan"}: ${formatINR(user.principalAmount)} | ${isMr ? "दैनिक" : "Daily"}: ${formatINR(user.dailyInstallment)} × ${user.durationDays}d | ${isMr ? "एकूण जमा" : "Paid"}: ${formatINR(user.totalActualReceived)} | ${isMr ? "बाकी" : "Pending"}: ${formatINR(user.remainingContractualRepayment)}${mismatchMsg}`,
+              left + 6,
+              y + 4.5,
+              { width: pageWidth - 12, lineBreak: false, ellipsis: true }
+            );
+          y += 16;
+        }
 
         if (user.dailyRows.length === 0) {
-          doc.rect(left, y, pageWidth, 14).stroke("#e2e8f0");
+          doc.rect(left, y, pageWidth, 16).stroke("#e2e8f0");
           doc
             .fillColor("#64748b")
             .font(regularFont)
-            .fontSize(6.8)
+            .fontSize(7.2)
             .text(
               isMr ? "निवडलेल्या तारखांमध्ये व्यवहार नाहीत." : "No transactions in selected date range.",
               left + 6,
-              y + 3.5
+              y + 4.5,
+              { lineBreak: false }
             );
-          y += 20;
-          continue;
+          y += 22;
+          return;
         }
 
         y = drawUserSubHeader(y);
 
         user.dailyRows.forEach((r, rIdx) => {
-          if (y > bottomLimit) {
+          if (y > bottomLimit - 14) {
             doc.addPage();
             doc.fillColor("#1e3a8a").font(boldFont).fontSize(8).text(
               `${user.customerName} (${user.loanCode}) — ${isMr ? "चालू" : "cont."}`,
               left,
-              doc.page.margins.top
+              doc.page.margins.top,
+              { lineBreak: false }
             );
             y = drawUserSubHeader(doc.page.margins.top + 12);
           }
@@ -778,7 +904,7 @@ export async function generateAllUsersTransactionsPdf(
         });
 
         y += 8;
-      }
+      });
 
       attachPageNumbers(doc);
       doc.end();

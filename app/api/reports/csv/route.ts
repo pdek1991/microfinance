@@ -6,6 +6,7 @@ import { getTodayIST } from "@/lib/calculations/date";
 import { apiErrorResponse } from "@/lib/api/response";
 import { fetchAllRows } from "@/lib/supabase/paginate";
 import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
+import { filterLatestLoansForCalculation } from "@/lib/calculations/user-edit-preview";
 
 export async function GET(request: NextRequest) {
   try {
@@ -25,11 +26,11 @@ export async function GET(request: NextRequest) {
     let csv = "";
 
     if (type === "all_users_ledger" || (type === "customer_ledger" && scope === "all")) {
-      const schedules = await fetchAllRows(() => {
+      const schedulesRaw = await fetchAllRows(() => {
         let q = admin
           .from("collection_schedules")
           .select(
-            "id, loan_id, day_number, scheduled_date, expected_amount, actual_received_amount, running_contractual_balance, status, notes, loans(loan_code, principal_amount), customers(customer_code, full_name)"
+            "id, loan_id, customer_id, day_number, scheduled_date, expected_amount, actual_received_amount, running_contractual_balance, status, notes, loans(loan_code, principal_amount, status, closed_date, term_number), customers(customer_code, full_name)"
           )
           .gte("scheduled_date", from)
           .lte("scheduled_date", to)
@@ -40,6 +41,41 @@ export async function GET(request: NextRequest) {
         else if (scope === "user" && customerId) q = q.eq("customer_id", customerId);
         return q;
       });
+
+      // Exclude post-closure schedules of closed loans & deduplicate customer:date overlaps
+      const schedDedup = new Map<string, (typeof schedulesRaw)[number]>();
+      for (const s of schedulesRaw) {
+        const lObj = (Array.isArray(s.loans) ? s.loans[0] : s.loans) as {
+          status?: string;
+          closed_date?: string | null;
+          term_number?: number;
+        } | null;
+        if (
+          lObj &&
+          (lObj.status === "PRECLOSED" || lObj.status === "COMPLETED") &&
+          lObj.closed_date &&
+          s.scheduled_date > lObj.closed_date
+        ) {
+          continue;
+        }
+        const key = `${s.customer_id}:${s.scheduled_date}`;
+        const prev = schedDedup.get(key);
+        if (!prev) {
+          schedDedup.set(key, s);
+          continue;
+        }
+        const prevLoan = (Array.isArray(prev.loans) ? prev.loans[0] : prev.loans) as {
+          status?: string;
+          term_number?: number;
+        } | null;
+        if (
+          (lObj?.status === "ACTIVE" && prevLoan?.status !== "ACTIVE") ||
+          Number(lObj?.term_number ?? 1) > Number(prevLoan?.term_number ?? 1)
+        ) {
+          schedDedup.set(key, s);
+        }
+      }
+      const schedules = Array.from(schedDedup.values());
 
       csv = generateCsvContent(
         [
@@ -96,6 +132,7 @@ export async function GET(request: NextRequest) {
           .from("collection_schedules")
           .select("*")
           .eq("loan_id", targetLoanId!)
+          .neq("status", "CANCELLED")
           .order("day_number", { ascending: true });
         if (searchParams.get("from")) schedQuery = schedQuery.gte("scheduled_date", from);
         if (searchParams.get("to")) schedQuery = schedQuery.lte("scheduled_date", to);
@@ -187,7 +224,7 @@ export async function GET(request: NextRequest) {
         let q = admin
           .from("loans")
           .select(
-            "id, loan_code, term_number, start_date, expected_end_date, closed_date, principal_amount, daily_installment, duration_days, total_contractual_repayment, total_actual_received, total_approved_adjustments, remaining_contractual_repayment, status, customers(customer_code, full_name)"
+            "id, customer_id, loan_code, term_number, start_date, expected_end_date, closed_date, principal_amount, daily_installment, duration_days, total_contractual_repayment, total_actual_received, total_approved_adjustments, remaining_contractual_repayment, status, customers(customer_code, full_name)"
           )
           .neq("status", "CANCELLED")
           .lte("start_date", to)
@@ -198,10 +235,14 @@ export async function GET(request: NextRequest) {
         return q;
       });
 
+      // Latest-loan-only portfolio rule when scope === "all" so CSV matches PDF & Dashboard 1:1
+      const { activeCalculationLoans } = filterLatestLoansForCalculation(allLoans);
+      const baseLoans = scope === "all" ? activeCalculationLoans : allLoans;
+
       const loans =
         type === "outstanding_repayment"
-          ? allLoans.filter((l) => Number(l.remaining_contractual_repayment) > 0)
-          : allLoans;
+          ? baseLoans.filter((l) => Number(l.remaining_contractual_repayment) > 0)
+          : baseLoans;
 
       csv = generateCsvContent(
         [

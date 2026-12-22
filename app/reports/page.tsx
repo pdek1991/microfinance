@@ -271,29 +271,36 @@ export default function ReportsPage() {
             </div>
 
             {/* Date Range */}
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  {t.common.from}
-                </label>
-                <Input
-                  type="date"
-                  value={from}
-                  onChange={(e) => setFrom(e.target.value)}
-                  className="h-10"
-                />
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    {t.common.from}
+                  </label>
+                  <Input
+                    type="date"
+                    value={from}
+                    onChange={(e) => setFrom(e.target.value)}
+                    className="h-10"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    {t.common.to}
+                  </label>
+                  <Input
+                    type="date"
+                    value={to}
+                    onChange={(e) => setTo(e.target.value)}
+                    className="h-10"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  {t.common.to}
-                </label>
-                <Input
-                  type="date"
-                  value={to}
-                  onChange={(e) => setTo(e.target.value)}
-                  className="h-10"
-                />
-              </div>
+              <p className="text-[11px] text-slate-500">
+                {lang === "mr"
+                  ? "डीफॉल्ट: चालू महिन्याच्या १ तारखेपासून आजपर्यंत (तुम्ही तारखा बदलू शकता). ऑटो Telegram PDF मध्ये प्रत्येक ग्राहक स्वतंत्र पानावर (संपूर्ण चालू महिना) पाठवला जातो."
+                  : "Default: 1st of current month to today (editable). Auto Telegram PDF sends the current month-to-date report with each user on a separate page."}
+              </p>
             </div>
 
             {/* Download & Telegram Actions */}

@@ -125,6 +125,7 @@ export async function buildAllUsersTransactionsReportData(
   ]);
 
   const closureMap = new Map(closures.map((c) => [c.loan_id, c]));
+  const loanById = new Map(loans.map((l) => [l.id, l]));
 
   const modeMap = new Map<string, string>();
   for (const txn of transactions) {
@@ -133,11 +134,44 @@ export async function buildAllUsersTransactionsReportData(
     modeMap.set(k, prev && prev !== txn.payment_mode ? `${prev}+${txn.payment_mode}` : txn.payment_mode);
   }
 
-  const schedByLoan = new Map<string, typeof schedules>();
+  // Exclude post-closure schedules of closed loans and deduplicate any customer:date overlap
+  // (preferring ACTIVE / higher term_number).
+  const dedupedSchedByCustDate = new Map<string, (typeof schedules)[number]>();
   for (const s of schedules) {
+    const loan = loanById.get(s.loan_id);
+    if (!loan) continue;
+    if (
+      (loan.status === "PRECLOSED" || loan.status === "COMPLETED") &&
+      loan.closed_date &&
+      s.scheduled_date > loan.closed_date
+    ) {
+      continue;
+    }
+    const key = `${loan.customer_id}:${s.scheduled_date}`;
+    const prev = dedupedSchedByCustDate.get(key);
+    if (!prev) {
+      dedupedSchedByCustDate.set(key, s);
+      continue;
+    }
+    const prevLoan = loanById.get(prev.loan_id);
+    const curActive = loan.status === "ACTIVE" ? 1 : 0;
+    const prevActive = prevLoan?.status === "ACTIVE" ? 1 : 0;
+    if (
+      curActive > prevActive ||
+      (curActive === prevActive && Number(loan.term_number ?? 1) > Number(prevLoan?.term_number ?? 1))
+    ) {
+      dedupedSchedByCustDate.set(key, s);
+    }
+  }
+
+  const schedByLoan = new Map<string, typeof schedules>();
+  for (const s of dedupedSchedByCustDate.values()) {
     const arr = schedByLoan.get(s.loan_id) ?? [];
     arr.push(s);
     schedByLoan.set(s.loan_id, arr);
+  }
+  for (const arr of schedByLoan.values()) {
+    arr.sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date) || a.day_number - b.day_number);
   }
 
   let paidCount = 0;
@@ -159,10 +193,10 @@ export async function buildAllUsersTransactionsReportData(
     const cust = Array.isArray(loan.customers) ? loan.customers[0] : loan.customers;
     const loanScheds = schedByLoan.get(loan.id) ?? [];
 
-    // For single-day report of all users, include loans that have a schedule on that date OR closed on that date
+    // Skip loans with no rows & no closure in the selected range (keeps PDF clean with zero empty user pages)
     const closedOnDate =
       loan.closed_date && loan.closed_date >= params.fromISO && loan.closed_date <= params.toISO;
-    if (isSingleDay && params.scope !== "user" && loanScheds.length === 0 && !closedOnDate) {
+    if (params.scope !== "user" && loanScheds.length === 0 && !closedOnDate) {
       continue;
     }
 

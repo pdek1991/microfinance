@@ -158,4 +158,101 @@ describe("PDF & CSV Reports Generation (Marathi + A4)", () => {
     expect(pdf.byteLength).toBeGreaterThan(1500);
     expect(pdf.subarray(0, 5).toString("utf8")).toBe("%PDF-");
   });
+
+  it("puts each user on a separate page with zero trailing blank pages for multi-day reports", async () => {
+    const pdf = await generateAllUsersTransactionsPdf({
+      companyName: "मायक्रोफायनान्स दैनिक वसुली नोंदवही",
+      title: "सर्व ग्राहक दैनिक व्यवहार तपशील अहवाल",
+      fromISO: "2026-12-01",
+      toISO: "2026-12-22",
+      approvalStatus: "APPROVED",
+      separatePagePerUser: true,
+      totals: {
+        totalUsers: 2,
+        paidCount: 2,
+        partialCount: 0,
+        missedCount: 0,
+        pendingCount: 0,
+        completedLoansCount: 0,
+        mismatchCount: 0,
+        totalExpectedPeriod: 1500,
+        totalCollectedPeriod: 1500,
+        totalPortfolioReceived: 1500,
+        totalPortfolioPending: 43500,
+      },
+      users: [
+        {
+          customerName: "ग्राहक १",
+          customerCode: "CUST-0001",
+          loanCode: "LN-0001",
+          termNumber: 1,
+          planName: "20K Plan",
+          startDateISO: "2026-12-01",
+          expectedEndDateISO: "2027-01-29",
+          closedDateISO: null,
+          status: "ACTIVE",
+          principalAmount: 20000,
+          dailyInstallment: 500,
+          durationDays: 60,
+          totalContractualRepayment: 30000,
+          totalActualReceived: 500,
+          remainingContractualRepayment: 29500,
+          daysCompleted: 1,
+          expectedByDays: 500,
+          isMismatch: false,
+          dailyRows: [
+            {
+              dateISO: "2026-12-01",
+              dayNumber: 1,
+              expectedAmount: 500,
+              paidAmount: 500,
+              paymentMode: "CASH",
+              cumulativePaid: 500,
+              remainingBalance: 29500,
+              status: "PAID",
+              notes: "",
+            },
+          ],
+        },
+        {
+          customerName: "ग्राहक २",
+          customerCode: "CUST-0002",
+          loanCode: "LN-0002",
+          termNumber: 1,
+          planName: "40K Plan",
+          startDateISO: "2026-12-01",
+          expectedEndDateISO: "2027-01-29",
+          closedDateISO: null,
+          status: "ACTIVE",
+          principalAmount: 40000,
+          dailyInstallment: 1000,
+          durationDays: 60,
+          totalContractualRepayment: 60000,
+          totalActualReceived: 1000,
+          remainingContractualRepayment: 59000,
+          daysCompleted: 1,
+          expectedByDays: 1000,
+          isMismatch: false,
+          dailyRows: [
+            {
+              dateISO: "2026-12-01",
+              dayNumber: 1,
+              expectedAmount: 1000,
+              paidAmount: 1000,
+              paymentMode: "CASH",
+              cumulativePaid: 1000,
+              remainingBalance: 59000,
+              status: "PAID",
+              notes: "",
+            },
+          ],
+        },
+      ],
+      lang: "mr",
+    });
+
+    // Count exact PDF pages: 1 summary cover page + 1 page for user 1 + 1 page for user 2 = EXACTLY 3 pages (0 blank pages!)
+    const pageMatches = pdf.toString("latin1").match(/\/Type\s*\/Page\b(?!s)/g) ?? [];
+    expect(pageMatches.length).toBe(3);
+  });
 });

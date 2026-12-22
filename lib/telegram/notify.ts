@@ -173,11 +173,16 @@ export async function sendDailyPdfReportToTelegram(
     lang,
   });
 
+  // Always put each user on a separate A4 page for multi-day / month-to-date all-users Telegram PDFs
+  if ((params.scope ?? "all") === "all" && params.fromISO !== params.toISO) {
+    reportData.separatePagePerUser = true;
+  }
+
   const pdfBuffer = await generateAllUsersTransactionsPdf(reportData);
   const fileName =
     params.fromISO === params.toISO
       ? `daily-collection-${params.fromISO}.pdf`
-      : `collections-${params.fromISO}-to-${params.toISO}.pdf`;
+      : `monthly-collection-${params.fromISO}-to-${params.toISO}.pdf`;
 
   const dateLabel =
     params.fromISO === params.toISO
@@ -185,7 +190,10 @@ export async function sendDailyPdfReportToTelegram(
       : `${formatDateDDMMYYYY(params.fromISO)} - ${formatDateDDMMYYYY(params.toISO)}`;
 
   const caption = [
-    `<b>📊 Microfinance Daily Collection Report (${dateLabel})</b>`,
+    `<b>📊 Microfinance Collection Report (${dateLabel})</b>`,
+    reportData.separatePagePerUser
+      ? `📄 Format: <b>Each user on a separate page (month-to-date)</b>`
+      : `📄 Format: <b>Daily summary</b>`,
     `✅ Paid: <b>${reportData.totals.paidCount}</b> | ⚠️ Partial: <b>${reportData.totals.partialCount}</b> | ❌ Unpaid/Missed: <b>${reportData.totals.missedCount + reportData.totals.pendingCount}</b>`,
     `🏁 Loans Completed: <b>${reportData.totals.completedLoansCount}</b> | 🔍 Mismatches: <b>${reportData.totals.mismatchCount}</b>`,
     `💰 Collected: <b>${formatINR(reportData.totals.totalCollectedPeriod)}</b> / ${formatINR(reportData.totals.totalExpectedPeriod)}`,

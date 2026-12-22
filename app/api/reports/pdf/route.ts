@@ -12,6 +12,7 @@ import { formatDateDDMMYYYY, getTodayIST } from "@/lib/calculations/date";
 import { apiErrorResponse } from "@/lib/api/response";
 import { fetchAllRows } from "@/lib/supabase/paginate";
 import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
+import { filterLatestLoansForCalculation } from "@/lib/calculations/user-edit-preview";
 
 function getCompanyName(lang: "mr" | "en"): string {
   return lang === "en"
@@ -47,6 +48,7 @@ export async function GET(request: NextRequest) {
         loanId,
         lang,
       });
+      reportData.separatePagePerUser = scope === "all" && from !== to;
       const pdfBuffer = await generateAllUsersTransactionsPdf(reportData);
       return new NextResponse(new Uint8Array(pdfBuffer), {
         headers: {
@@ -88,6 +90,7 @@ export async function GET(request: NextRequest) {
           .from("collection_schedules")
           .select("*")
           .eq("loan_id", targetLoanId!)
+          .neq("status", "CANCELLED")
           .order("day_number", { ascending: true });
 
         if (searchParams.get("from")) schedQuery = schedQuery.gte("scheduled_date", from);
@@ -95,10 +98,16 @@ export async function GET(request: NextRequest) {
         return schedQuery;
       });
 
-      const { data: closures } = await admin
-        .from("loan_closures")
-        .select("*")
-        .eq("loan_id", targetLoanId);
+      const [{ data: closures }, { data: closureTxns }] = await Promise.all([
+        admin.from("loan_closures").select("*").eq("loan_id", targetLoanId),
+        admin
+          .from("payment_transactions")
+          .select("amount")
+          .eq("loan_id", targetLoanId)
+          .eq("status", "COMMITTED")
+          .eq("payment_channel", "CLOSURE"),
+      ]);
+      const closureTxnTotal = (closureTxns ?? []).reduce((s, t) => s + Number(t.amount ?? 0), 0);
 
       let cumulative = 0;
       const rows = schedules.map((s, idx) => {
@@ -140,7 +149,7 @@ export async function GET(request: NextRequest) {
           closureCode: c.closure_code,
           closureType: c.closure_type,
           closureDateISO: c.closure_date,
-          settlementAmount: Number(c.settlement_amount_received),
+          settlementAmount: Math.max(Number(c.settlement_amount_received), closureTxnTotal),
           adjustmentAmount: Number(c.adjustment_amount),
         })),
         lang,
@@ -218,11 +227,11 @@ export async function GET(request: NextRequest) {
       ];
     } else if (type === "missed_collections") {
       title = lang === "en" ? "Not Received / Missed Collections Report" : "अप्राप्त हप्ते अहवाल";
-      const missed = await fetchAllRows(() => {
+      const missedRaw = await fetchAllRows(() => {
         let missedQuery = admin
           .from("collection_schedules")
           .select(
-            "id, scheduled_date, expected_amount, actual_received_amount, status, customers(customer_code, full_name), loans(loan_code)"
+            "id, loan_id, customer_id, scheduled_date, expected_amount, actual_received_amount, status, customers(customer_code, full_name), loans(loan_code, status, closed_date, term_number)"
           )
           .gte("scheduled_date", from)
           .lte("scheduled_date", to)
@@ -234,6 +243,41 @@ export async function GET(request: NextRequest) {
         else if (scope === "user" && customerId) missedQuery = missedQuery.eq("customer_id", customerId);
         return missedQuery;
       });
+
+      // Exclude post-closure schedules of closed loans & deduplicate customer:date overlaps
+      const missedMap = new Map<string, (typeof missedRaw)[number]>();
+      for (const m of missedRaw) {
+        const lObj = (Array.isArray(m.loans) ? m.loans[0] : m.loans) as {
+          status?: string;
+          closed_date?: string | null;
+          term_number?: number;
+        } | null;
+        if (
+          lObj &&
+          (lObj.status === "PRECLOSED" || lObj.status === "COMPLETED") &&
+          lObj.closed_date &&
+          m.scheduled_date > lObj.closed_date
+        ) {
+          continue;
+        }
+        const key = `${m.customer_id}:${m.scheduled_date}`;
+        const prev = missedMap.get(key);
+        if (!prev) {
+          missedMap.set(key, m);
+          continue;
+        }
+        const prevLoan = (Array.isArray(prev.loans) ? prev.loans[0] : prev.loans) as {
+          status?: string;
+          term_number?: number;
+        } | null;
+        if (
+          (lObj?.status === "ACTIVE" && prevLoan?.status !== "ACTIVE") ||
+          Number(lObj?.term_number ?? 1) > Number(prevLoan?.term_number ?? 1)
+        ) {
+          missedMap.set(key, m);
+        }
+      }
+      const missed = Array.from(missedMap.values());
 
       columns =
         lang === "en"
@@ -300,19 +344,46 @@ export async function GET(request: NextRequest) {
           ? ["Closure ID", "Type", "Date", "Customer", "Loan ID", "Total Paid", "Adjustment"]
           : ["समाप्ती क्र.", "प्रकार", "दिनांक", "ग्राहक", "कर्ज क्र.", "एकूण जमा", "सवलत"];
 
+      // Include reconciled CLOSURE payment_transactions (immutable loan_closures snapshot stays untouched)
+      const closureLoanIds = Array.from(
+        new Set([
+          ...(closures ?? []).map((c) => c.loan_id),
+          ...(closedLoans ?? []).map((l) => l.id),
+        ])
+      );
+      const closureTxnSumByLoan = new Map<string, number>();
+      if (closureLoanIds.length > 0) {
+        const { data: closureTxns } = await admin
+          .from("payment_transactions")
+          .select("loan_id, amount")
+          .in("loan_id", closureLoanIds)
+          .eq("status", "COMMITTED")
+          .eq("payment_channel", "CLOSURE");
+        for (const tx of closureTxns ?? []) {
+          closureTxnSumByLoan.set(
+            tx.loan_id,
+            (closureTxnSumByLoan.get(tx.loan_id) ?? 0) + Number(tx.amount ?? 0)
+          );
+        }
+      }
+
       const seenLoanIds = new Set<string>();
       rows = [];
       for (const c of closures ?? []) {
         seenLoanIds.add(c.loan_id);
         const cust = Array.isArray(c.customers) ? c.customers[0] : c.customers;
         const loan = Array.isArray(c.loans) ? c.loans[0] : c.loans;
+        const reconciledSettlement = Math.max(
+          Number(c.settlement_amount_received),
+          closureTxnSumByLoan.get(c.loan_id) ?? 0
+        );
         rows.push([
           c.closure_code,
           c.closure_type,
           formatDateDDMMYYYY(c.closure_date),
           cust?.full_name ?? "-",
           loan?.loan_code ?? "-",
-          formatINR(Number(c.settlement_amount_received)),
+          formatINR(reconciledSettlement),
           formatINR(Number(c.adjustment_amount)),
         ]);
       }
@@ -355,7 +426,7 @@ export async function GET(request: NextRequest) {
         let loansQuery = admin
           .from("loans")
           .select(
-            "id, loan_code, term_number, start_date, expected_end_date, closed_date, principal_amount, daily_installment, duration_days, total_contractual_repayment, total_actual_received, total_approved_adjustments, remaining_contractual_repayment, status, customers(customer_code, full_name)"
+            "id, customer_id, loan_code, term_number, start_date, expected_end_date, closed_date, principal_amount, daily_installment, duration_days, total_contractual_repayment, total_actual_received, total_approved_adjustments, remaining_contractual_repayment, status, customers(customer_code, full_name)"
           )
           .neq("status", "CANCELLED")
           .lte("start_date", to)
@@ -366,10 +437,14 @@ export async function GET(request: NextRequest) {
         return loansQuery;
       });
 
+      // Latest-loan-only portfolio rule when scope === "all" so totals match Dashboard 1:1
+      const { activeCalculationLoans } = filterLatestLoansForCalculation(allMatchingLoans);
+      const baseLoans = scope === "all" ? activeCalculationLoans : allMatchingLoans;
+
       const loans =
         type === "outstanding_repayment"
-          ? allMatchingLoans.filter((l) => Number(l.remaining_contractual_repayment) > 0)
-          : allMatchingLoans;
+          ? baseLoans.filter((l) => Number(l.remaining_contractual_repayment) > 0)
+          : baseLoans;
 
       columns =
         lang === "en"

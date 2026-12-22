@@ -32,9 +32,11 @@ export async function POST(request: NextRequest) {
       actor.userId
     );
 
-    // Automatically generate & send colorful all-users daily transaction PDF to Telegram
+    // Automatically generate & send current month-to-date PDF (1st of month till approval date),
+    // with each user on a separate A4 page containing their details header + full month-to-date entries.
+    const monthStartISO = `${parsed.collection_date.slice(0, 7)}-01`;
     const telegram = await sendDailyPdfReportToTelegram(admin, {
-      fromISO: parsed.collection_date,
+      fromISO: monthStartISO,
       toISO: parsed.collection_date,
       scope: "all",
       approvalId: data?.id ?? null,
