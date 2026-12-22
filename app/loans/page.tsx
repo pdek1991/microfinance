@@ -719,16 +719,30 @@ function LoansInner() {
                 {selectedLoan.reconciliation?.isMismatch && (
                   <div className="flex flex-wrap items-center gap-2 rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
                     <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
-                    <span>
-                      <strong>{lang === "mr" ? "जुळणी विसंगती:" : "Mismatch Highlight:"}</strong>{" "}
-                      {selectedLoan.reconciliation.daysCompleted} {lang === "mr" ? "दिवस" : "days"} ×{" "}
-                      {formatINR(selectedLoan.daily_installment)} ={" "}
-                      <strong>{formatINR(selectedLoan.reconciliation.expectedByDaysRupees)}</strong>,{" "}
-                      {lang === "mr" ? "प्रत्यक्ष जमा" : "Actual Paid"} ={" "}
-                      <strong>{formatINR(selectedLoan.total_actual_received)}</strong> (
-                      {selectedLoan.reconciliation.differenceRupees >= 0 ? "+" : ""}
-                      {formatINR(selectedLoan.reconciliation.differenceRupees)})
-                    </span>
+                    {selectedLoan.status === "PRECLOSED" ? (
+                      <span>
+                        <strong>
+                          {lang === "mr" ? "मुदतपूर्व बंद तफावत:" : "Preclosure Balance Mismatch:"}
+                        </strong>{" "}
+                        {lang === "mr" ? "एकूण देय" : "Total Receivable"}{" "}
+                        <strong>{formatINR(selectedLoan.total_contractual_repayment)}</strong>,{" "}
+                        {lang === "mr" ? "प्रत्यक्ष जमा" : "Actual Paid"} ={" "}
+                        <strong>{formatINR(selectedLoan.total_actual_received)}</strong>,{" "}
+                        {lang === "mr" ? "बाकी" : "Pending"} ={" "}
+                        <strong>{formatINR(selectedLoan.remaining_contractual_repayment)}</strong>
+                      </span>
+                    ) : (
+                      <span>
+                        <strong>{lang === "mr" ? "जुळणी विसंगती:" : "Mismatch Highlight:"}</strong>{" "}
+                        {selectedLoan.reconciliation.daysCompleted} {lang === "mr" ? "दिवस" : "days"} ×{" "}
+                        {formatINR(selectedLoan.daily_installment)} ={" "}
+                        <strong>{formatINR(selectedLoan.reconciliation.expectedByDaysRupees)}</strong>,{" "}
+                        {lang === "mr" ? "प्रत्यक्ष जमा" : "Actual Paid"} ={" "}
+                        <strong>{formatINR(selectedLoan.total_actual_received)}</strong> (
+                        {selectedLoan.reconciliation.differenceRupees >= 0 ? "+" : ""}
+                        {formatINR(selectedLoan.reconciliation.differenceRupees)})
+                      </span>
+                    )}
                   </div>
                 )}
               </CardContent>

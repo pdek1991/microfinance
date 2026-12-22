@@ -9,7 +9,10 @@ import { parseBulkLoansCsv, type ParsedBulkRow } from "@/lib/bulk/csv-parser";
 import { createLoanWithScheduleSafe } from "@/lib/loans/create-loan";
 import { findMarathiCustomerMatches } from "@/lib/names/marathi-match";
 import { getLoanDisbursedDate } from "@/lib/calculations/user-edit-preview";
-import { cleanupPostClosureSchedulesAndPayments } from "@/lib/loans/close-cleanup";
+import {
+  prepareLoanForPreclosure,
+  refreshApprovedTotalsForDates,
+} from "@/lib/loans/close-cleanup";
 import type { LoanPlan } from "@/types/database";
 
 const previewSchema = z.object({
@@ -371,8 +374,25 @@ export async function POST(request: NextRequest) {
               ? preview.todayIST
               : oldLoan.start_date;
 
+          // Same-day renewal rule: old loan closes on Day X (including Day X installment + remaining),
+          // new loan may be issued on Day X with daily collection starting on Day X + 1.
+          if (row.dailyCollectionStartDate <= closureDate) {
+            throw new Error(
+              `OVERLAPPING_COLLECTION_DATE: New loan collection start (${row.dailyCollectionStartDate}) must be after previous loan closure date (${closureDate}).`
+            );
+          }
+
+          // 1. FIRST reverse any post-closure auto-paid entries (> closureDate) & cancel schedules > closureDate
+          //    so closureAmount equals the TRUE full closure settlement payable ON closureDate.
+          const prep = await prepareLoanForPreclosure(
+            admin,
+            oldLoan.id,
+            closureDate,
+            actor.userId
+          );
+
           // Full closure prepayment includes closure-date installment + remaining balance
-          const closureAmount = oldLoan.remaining_contractual_repayment;
+          const closureAmount = prep.freshRemaining;
 
           const { error: closeErr } = await admin.rpc("close_or_preclose_loan", {
             p_loan_id: oldLoan.id,
@@ -383,19 +403,16 @@ export async function POST(request: NextRequest) {
             p_adjustment_reason: null,
             p_payment_mode: "CASH",
             p_payment_reference: null,
-            p_remarks: `Preclosed via Bulk Process [${batchId}] on ${closureDate} — Full closure amount (including closure-date installment) received`,
+            p_remarks:
+              prep.reversedCount > 0
+                ? `Preclosed via Bulk Process [${batchId}] on ${closureDate} — Full closure amount (moved ${prep.reversedCount} post-closure payment(s) of ₹${prep.reversedAmount} to closure date)`
+                : `Preclosed via Bulk Process [${batchId}] on ${closureDate} — Full closure amount (including closure-date installment) received`,
             p_actor_id: actor.userId,
             p_idempotency_key: `BULK-CLOSE-${oldLoan.id}`,
           });
           if (closeErr) throw new Error(closeErr.message);
 
-          // Reverse any post-closure auto-paid entries & cancel ALL schedules > closure date
-          await cleanupPostClosureSchedulesAndPayments(
-            admin,
-            oldLoan.id,
-            closureDate,
-            actor.userId
-          );
+          await refreshApprovedTotalsForDates(admin, prep.touchedDates, actor.userId);
 
           // Per-customer audit record for pre-closure inside bulk batch
           await admin.from("audit_logs").insert({

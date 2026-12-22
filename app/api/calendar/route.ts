@@ -118,7 +118,7 @@ export async function GET(request: NextRequest) {
 
     const closureByLoanId = new Map<string, Record<string, unknown>>();
     for (const c of explicitClosures ?? []) {
-      closureByLoanId.set(c.loan_id, c);
+      closureByLoanId.set(c.loan_id, { ...c });
     }
     for (const l of closedLoans ?? []) {
       if (!closureByLoanId.has(l.id) && l.closed_date) {
@@ -144,6 +144,28 @@ export async function GET(request: NextRequest) {
           },
           customers: l.customers,
         });
+      }
+    }
+
+    // Include any reconciled CLOSURE payment_transactions (e.g. moved from reversed post-closure rows)
+    const closedLoanIds = Array.from(closureByLoanId.keys());
+    if (closedLoanIds.length > 0) {
+      const { data: closureTxns } = await admin
+        .from("payment_transactions")
+        .select("loan_id, amount")
+        .in("loan_id", closedLoanIds)
+        .eq("status", "COMMITTED")
+        .eq("payment_channel", "CLOSURE");
+
+      const txnSumByLoan = new Map<string, number>();
+      for (const tx of closureTxns ?? []) {
+        txnSumByLoan.set(tx.loan_id, (txnSumByLoan.get(tx.loan_id) ?? 0) + Number(tx.amount ?? 0));
+      }
+      for (const [lid, entry] of closureByLoanId.entries()) {
+        const txnSum = txnSumByLoan.get(lid);
+        if (txnSum !== undefined && txnSum > Number(entry.settlement_amount_received ?? 0)) {
+          entry.settlement_amount_received = txnSum;
+        }
       }
     }
 
