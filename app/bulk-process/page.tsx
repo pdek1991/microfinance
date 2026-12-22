@@ -553,8 +553,8 @@ export default function BulkProcessPage() {
                                 {r.matchedPlan.plan_uid} — {r.matchedPlan.name}
                               </span>
                             ) : (
-                              <span className="text-[11px] text-slate-500">
-                                {lang === "mr" ? "कस्टम योजना" : "Custom Plan"}
+                              <span className="inline-block rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                {lang === "mr" ? "नवीन योजना तयार होईल" : "Auto-create & save plan"}
                               </span>
                             )}
                           </td>

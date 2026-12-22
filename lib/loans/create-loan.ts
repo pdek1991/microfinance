@@ -5,6 +5,7 @@ import {
   refreshApprovalTotalsForDate,
   syncTenureCompletions,
 } from "@/lib/collections/backfill";
+import { ensureLoanPlanExists } from "@/lib/loans/ensure-plan";
 
 export interface CreateLoanSafeInput {
   customerId: string;
@@ -36,9 +37,24 @@ export async function createLoanWithScheduleSafe(
   const markPaid = input.markPaidFromStart !== false;
   const historicalReceived = Number(input.historicalReceived ?? 0);
 
+  // Auto-match or auto-create & persist a reusable Loan Plan whenever planId is omitted (Custom Plan / Bulk)
+  let resolvedPlanId = input.planId ?? null;
+  let resolvedPlanName = input.planName ?? null;
+  if (!resolvedPlanId && input.principalAmount && input.dailyInstallment && input.durationDays) {
+    const ensured = await ensureLoanPlanExists(admin, {
+      principalAmount: input.principalAmount,
+      dailyInstallment: input.dailyInstallment,
+      durationDays: input.durationDays,
+      totalRepayment: input.totalRepayment,
+      actorId: input.actorId,
+    });
+    resolvedPlanId = ensured.plan.id;
+    resolvedPlanName = ensured.plan.name;
+  }
+
   const rpcPayload = {
     p_customer_id: input.customerId,
-    p_plan_id: input.planId ?? null,
+    p_plan_id: resolvedPlanId,
     p_start_date: input.startDate,
     p_notes: input.notes ?? null,
     p_actor_id: input.actorId,
@@ -46,7 +62,7 @@ export async function createLoanWithScheduleSafe(
     p_daily_installment: input.dailyInstallment ?? null,
     p_duration_days: input.durationDays ?? null,
     p_total_repayment: input.totalRepayment ?? null,
-    p_plan_name: input.planName ?? null,
+    p_plan_name: resolvedPlanName,
     p_historical_received: historicalReceived,
     p_mark_paid_from_start: markPaid,
   };

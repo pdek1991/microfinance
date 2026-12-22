@@ -154,10 +154,44 @@ export async function GET(request: NextRequest) {
       return schedQuery;
     });
 
-    const tRows = await fetchAllRows(() => {
+    const loanMetaById = new Map(
+      loans.map((l) => [
+        l.id,
+        {
+          status: l.status as string,
+          closed_date: (l.closed_date as string | null) ?? null,
+          term_number: Number(l.term_number ?? 1),
+          loan_code: String(l.loan_code ?? ""),
+        },
+      ])
+    );
+
+    const isPostClosureRow = (loanIdVal: string, schedDate: string) => {
+      const lm = loanMetaById.get(loanIdVal);
+      if (!lm) return false;
+      return (
+        (lm.status === "PRECLOSED" || lm.status === "COMPLETED") &&
+        Boolean(lm.closed_date) &&
+        schedDate > (lm.closed_date as string)
+      );
+    };
+
+    const pickPreferredSchedule = <T extends { loan_id: string }>(existing: T, candidate: T): T => {
+      const lmA = loanMetaById.get(existing.loan_id);
+      const lmB = loanMetaById.get(candidate.loan_id);
+      const aActive = lmA?.status === "ACTIVE" ? 1 : 0;
+      const bActive = lmB?.status === "ACTIVE" ? 1 : 0;
+      if (aActive !== bActive) return bActive > aActive ? candidate : existing;
+      const termA = lmA?.term_number ?? 0;
+      const termB = lmB?.term_number ?? 0;
+      if (termA !== termB) return termB > termA ? candidate : existing;
+      return (lmB?.loan_code ?? "").localeCompare(lmA?.loan_code ?? "") > 0 ? candidate : existing;
+    };
+
+    const tRowsRaw = await fetchAllRows(() => {
       let tq = admin
         .from("collection_schedules")
-        .select("expected_amount, actual_received_amount, status")
+        .select("id, loan_id, customer_id, expected_amount, actual_received_amount, status")
         .eq("scheduled_date", todayIST)
         .order("id", { ascending: true });
       if (customerId) tq = tq.eq("customer_id", customerId);
@@ -165,9 +199,17 @@ export async function GET(request: NextRequest) {
       return tq;
     });
 
-    const todayExpectedCollection = tRows
-      .filter((s) => s.status !== "CANCELLED")
-      .reduce((acc, s) => acc + Number(s.expected_amount), 0);
+    const tRowsByCustomer = new Map<string, (typeof tRowsRaw)[number]>();
+    for (const row of tRowsRaw) {
+      if (row.status === "CANCELLED") continue;
+      if (isPostClosureRow(row.loan_id, todayIST)) continue;
+      const key = String(row.customer_id);
+      const prev = tRowsByCustomer.get(key);
+      tRowsByCustomer.set(key, prev ? pickPreferredSchedule(prev, row) : row);
+    }
+    const tRows = Array.from(tRowsByCustomer.values());
+
+    const todayExpectedCollection = tRows.reduce((acc, s) => acc + Number(s.expected_amount), 0);
     const todayActualCollection = tRows.reduce(
       (acc, s) => acc + Number(s.actual_received_amount),
       0
@@ -283,9 +325,17 @@ export async function GET(request: NextRequest) {
         }>;
       }
     >();
+    const trendSchedulesByCustDate = new Map<string, (typeof schedules)[number]>();
     for (const s of schedules) {
       if (s.status === "CANCELLED") continue;
       if (supersededLoanIds.has(s.loan_id)) continue;
+      if (isPostClosureRow(s.loan_id, s.scheduled_date)) continue;
+      const key = `${s.customer_id}:${s.scheduled_date}`;
+      const prev = trendSchedulesByCustDate.get(key);
+      trendSchedulesByCustDate.set(key, prev ? pickPreferredSchedule(prev, s) : s);
+    }
+
+    for (const s of trendSchedulesByCustDate.values()) {
       let entry = trendMap.get(s.scheduled_date);
       if (!entry) {
         entry = {

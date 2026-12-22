@@ -31,8 +31,11 @@ interface CalendarClosure {
   customer_id: string;
   closure_type: string;
   closure_date: string;
+  settlement_amount_received?: number;
+  adjustment_amount?: number;
   loans?: {
     loan_code: string;
+    term_number?: number;
     principal_amount?: number;
     total_actual_received?: number;
     remaining_contractual_repayment?: number;
@@ -105,6 +108,10 @@ export default function CalendarPage() {
     const unpaidCount = dayScheds.filter((s) => Number(s.actual_received_amount) === 0).length;
     const totalDueCount = dayScheds.length;
     const totalRec = dayScheds.reduce((a, s) => a + Number(s.actual_received_amount), 0);
+    const closureSettlementTotal = dayClosures.reduce(
+      (a, c) => a + Number(c.settlement_amount_received ?? 0),
+      0
+    );
 
     let colorClass = "bg-white border-slate-200";
     if (dayClosures.length > 0 && totalDueCount === 0) {
@@ -129,6 +136,7 @@ export default function CalendarPage() {
       totalDueCount,
       completedCount: dayClosures.length,
       totalRec,
+      closureSettlementTotal,
       isApproved: approval?.status === "APPROVED",
       colorClass,
     };
@@ -262,6 +270,11 @@ export default function CalendarPage() {
                       {cell.totalRec > 0 && (
                         <p className="font-bold text-emerald-700">{formatINR(cell.totalRec)}</p>
                       )}
+                      {cell.closureSettlementTotal > 0 && (
+                        <p className="text-[10px] font-bold text-sky-800">
+                          {lang === "mr" ? "बंद:" : "Close:"} {formatINR(cell.closureSettlementTotal)}
+                        </p>
+                      )}
                     </div>
                   </button>
                 ))}
@@ -296,9 +309,16 @@ export default function CalendarPage() {
                       <p className="text-sm font-bold text-slate-900">{cust?.full_name ?? "-"}</p>
                       <p className="font-mono text-xs text-primary">{loan?.loan_code ?? "-"}</p>
                     </div>
-                    <span className="rounded bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">
-                      {c.closure_type}
-                    </span>
+                    <div className="text-right">
+                      <span className="rounded bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">
+                        {c.closure_type}
+                      </span>
+                      {Number(c.settlement_amount_received ?? 0) > 0 && (
+                        <p className="mt-1 text-xs font-bold text-emerald-700">
+                          {lang === "mr" ? "बंद रक्कम:" : "Closed:"} {formatINR(Number(c.settlement_amount_received))}
+                        </p>
+                      )}
+                    </div>
                   </Link>
                 );
               })}

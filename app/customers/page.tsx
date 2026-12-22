@@ -317,7 +317,7 @@ function CustomersInner() {
                     onChange={(e) => handlePlanSelect(e.target.value)}
                     className="h-10"
                   >
-                    <option value="">{lang === "mr" ? "-- सानुकूल / निवडा --" : "-- Custom / Select Plan --"}</option>
+                    <option value="">{lang === "mr" ? "+ कस्टम योजना (नवीन योजना जतन होईल)" : "+ Custom Plan (auto-saves for future use)"}</option>
                     {plans.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.plan_uid} — {p.name} ({p.duration_days}d, {formatINR(p.total_contractual_repayment)})

@@ -22,14 +22,16 @@ export async function GET(request: NextRequest) {
 
     await syncTenureCompletions(admin, today, null);
 
-    const schedules = await fetchAllRows(() => {
+    // Fetch schedules strictly by scheduled_date (= Daily Collection Start Date onward, NOT loan given date)
+    const rawSchedules = await fetchAllRows(() => {
       let schedQuery = admin
         .from("collection_schedules")
         .select(
-          "id, loan_id, customer_id, day_number, scheduled_date, expected_amount, actual_received_amount, status, loans(loan_code, term_number, status), customers(customer_code, full_name)"
+          "id, loan_id, customer_id, day_number, scheduled_date, expected_amount, actual_received_amount, status, loans(loan_code, term_number, status, start_date, closed_date), customers(customer_code, full_name)"
         )
         .gte("scheduled_date", from)
         .lte("scheduled_date", to)
+        .neq("status", "CANCELLED")
         .order("scheduled_date", { ascending: true })
         .order("id", { ascending: true });
 
@@ -38,10 +40,55 @@ export async function GET(request: NextRequest) {
       return schedQuery;
     });
 
+    // Exclude overlapping post-closure schedules of closed loans (e.g. old Term #1 rows on 21st after closed on 20th)
+    // and ensure at most 1 row per customer per date (preferring latest/ACTIVE loan term when overlapping!)
+    const nonPostClosure = rawSchedules.filter((s) => {
+      const lObj = (Array.isArray(s.loans) ? s.loans[0] : s.loans) as {
+        status?: string;
+        closed_date?: string | null;
+      } | null;
+      if (
+        lObj &&
+        (lObj.status === "PRECLOSED" || lObj.status === "COMPLETED") &&
+        lObj.closed_date &&
+        s.scheduled_date > lObj.closed_date
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const dedupByCustomerDate = new Map<string, (typeof nonPostClosure)[number]>();
+    for (const s of nonPostClosure) {
+      const key = `${s.customer_id}:${s.scheduled_date}`;
+      const prev = dedupByCustomerDate.get(key);
+      if (!prev) {
+        dedupByCustomerDate.set(key, s);
+        continue;
+      }
+      const prevLoan = (Array.isArray(prev.loans) ? prev.loans[0] : prev.loans) as {
+        status?: string;
+        term_number?: number;
+      } | null;
+      const curLoan = (Array.isArray(s.loans) ? s.loans[0] : s.loans) as {
+        status?: string;
+        term_number?: number;
+      } | null;
+      const curTerm = Number(curLoan?.term_number ?? 1);
+      const prevTerm = Number(prevLoan?.term_number ?? 1);
+      if (
+        (curLoan?.status === "ACTIVE" && prevLoan?.status !== "ACTIVE") ||
+        (curTerm > prevTerm && !(prevLoan?.status === "ACTIVE" && curLoan?.status !== "ACTIVE"))
+      ) {
+        dedupByCustomerDate.set(key, s);
+      }
+    }
+    const schedules = Array.from(dedupByCustomerDate.values());
+
     let closureQuery = admin
       .from("loan_closures")
       .select(
-        "id, loan_id, customer_id, closure_type, closure_date, settlement_amount_received, adjustment_amount, loans(loan_code, principal_amount, total_actual_received, remaining_contractual_repayment), customers(customer_code, full_name)"
+        "id, loan_id, customer_id, closure_type, closure_date, settlement_amount_received, adjustment_amount, loans(loan_code, term_number, principal_amount, total_actual_received, remaining_contractual_repayment), customers(customer_code, full_name)"
       )
       .gte("closure_date", from)
       .lte("closure_date", to);
@@ -51,7 +98,7 @@ export async function GET(request: NextRequest) {
     let closedLoansQuery = admin
       .from("loans")
       .select(
-        "id, loan_code, customer_id, status, closed_date, principal_amount, total_contractual_repayment, total_actual_received, remaining_contractual_repayment, customers(customer_code, full_name)"
+        "id, loan_code, term_number, customer_id, status, closed_date, principal_amount, total_contractual_repayment, total_actual_received, remaining_contractual_repayment, customers(customer_code, full_name)"
       )
       .in("status", ["COMPLETED", "PRECLOSED"])
       .gte("closed_date", from)
@@ -69,7 +116,6 @@ export async function GET(request: NextRequest) {
         .lte("collection_date", to),
     ]);
 
-    // Merge explicit loan_closures and auto-completed loans (deduped by loan_id)
     const closureByLoanId = new Map<string, Record<string, unknown>>();
     for (const c of explicitClosures ?? []) {
       closureByLoanId.set(c.loan_id, c);
@@ -87,8 +133,11 @@ export async function GET(request: NextRequest) {
               ? "FULL_COMPLETION"
               : "TENURE_COMPLETED",
           closure_date: l.closed_date,
+          settlement_amount_received: 0,
+          adjustment_amount: 0,
           loans: {
             loan_code: l.loan_code,
+            term_number: l.term_number ?? 1,
             principal_amount: l.principal_amount,
             total_actual_received: l.total_actual_received,
             remaining_contractual_repayment: l.remaining_contractual_repayment,

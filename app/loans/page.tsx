@@ -52,6 +52,7 @@ function LoansInner() {
   const [allLoans, setAllLoans] = useState<LoanWithCustomer[]>([]);
   const [searchText, setSearchText] = useState(paramQ);
   const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "COMPLETED" | "PRECLOSED" | "MISMATCH">("ALL");
+  const [showHistoryTerms, setShowHistoryTerms] = useState(false);
   const [showSuggest, setShowSuggest] = useState(false);
 
   // Selected user & loan term detail state
@@ -169,11 +170,14 @@ function LoansInner() {
 
   const filteredLoans = useMemo(() => {
     return searchMatchedLoans.filter((l) => {
+      if (!showHistoryTerms && !searchText.trim() && (l.is_superseded || supersededLoanIds.includes(l.id))) {
+        return false;
+      }
       if (statusFilter === "ALL") return true;
       if (statusFilter === "MISMATCH") return Boolean(l.reconciliation?.isMismatch);
       return l.status === statusFilter;
     });
-  }, [searchMatchedLoans, statusFilter]);
+  }, [searchMatchedLoans, statusFilter, showHistoryTerms, searchText, supersededLoanIds]);
 
   const dropdownSuggestions = useMemo(
     () => (searchText.trim() ? searchMatchedLoans.slice(0, 25) : []),
@@ -429,6 +433,22 @@ function LoansInner() {
                   {tab.label}
                 </Button>
               ))}
+              {supersededLoanIds.length > 0 && (
+                <Button
+                  size="sm"
+                  variant={showHistoryTerms ? "secondary" : "outline"}
+                  onClick={() => setShowHistoryTerms(!showHistoryTerms)}
+                  className="h-9 text-xs"
+                >
+                  {showHistoryTerms
+                    ? lang === "mr"
+                      ? `मागील टर्म्स लपवा (${supersededLoanIds.length})`
+                      : `Hide History Terms (${supersededLoanIds.length})`
+                    : lang === "mr"
+                    ? `मागील टर्म्स दाखवा (${supersededLoanIds.length})`
+                    : `Show History Terms (${supersededLoanIds.length})`}
+                </Button>
+              )}
             </div>
 
             <Card>

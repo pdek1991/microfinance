@@ -3,7 +3,7 @@ import { requireRole } from "@/lib/permissions/roles";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { closeLoanSchema } from "@/lib/validation/schemas";
 import { apiErrorResponse } from "@/lib/api/response";
-import { refreshApprovalTotalsForDate } from "@/lib/collections/backfill";
+import { cleanupPostClosureSchedulesAndPayments } from "@/lib/loans/close-cleanup";
 
 export async function POST(request: NextRequest) {
   try {
@@ -14,7 +14,7 @@ export async function POST(request: NextRequest) {
     const admin = createAdminClient();
     const { data: loan } = await admin
       .from("loans")
-      .select("id, start_date, status")
+      .select("id, start_date, status, remaining_contractual_repayment")
       .eq("id", parsed.loan_id)
       .maybeSingle();
 
@@ -50,16 +50,13 @@ export async function POST(request: NextRequest) {
       throw new Error(error?.message ?? "DATABASE_ERROR: Closure failed");
     }
 
-    // Refresh approved totals for closure date if that date was already APPROVED
-    const { data: existingApp } = await admin
-      .from("daily_collection_approvals")
-      .select("id")
-      .eq("collection_date", effectiveClosureDate)
-      .eq("status", "APPROVED")
-      .maybeSingle();
-    if (existingApp) {
-      await refreshApprovalTotalsForDate(admin, effectiveClosureDate, actor.userId);
-    }
+    // Reverse any post-closure auto-paid entries & cancel ALL schedules > closure date
+    await cleanupPostClosureSchedulesAndPayments(
+      admin,
+      parsed.loan_id,
+      effectiveClosureDate,
+      actor.userId
+    );
 
     return NextResponse.json({ closure }, { status: 201 });
   } catch (err) {

@@ -23,19 +23,55 @@ export async function GET(request: NextRequest) {
       p_actor_id: null,
     });
 
-    const [schedules, approvalRes, activeLoans] = await Promise.all([
-      fetchAllRows(() => {
-        let query = admin
-          .from("collection_schedules")
-          .select(
-            "*, loans(id, loan_code, term_number, plan_name_snapshot, status, principal_amount, daily_installment, duration_days, start_date, expected_end_date, closed_date, total_contractual_repayment, total_actual_received, total_approved_adjustments, remaining_contractual_repayment), customers(id, customer_code, full_name, mobile_number)"
-          )
-          .eq("scheduled_date", date)
-          .order("created_at", { ascending: true });
-        if (loanId) query = query.eq("loan_id", loanId);
-        if (customerId) query = query.eq("customer_id", customerId);
-        return query;
-      }),
+    const rawSchedules = await fetchAllRows(() => {
+      let query = admin
+        .from("collection_schedules")
+        .select(
+          "*, loans(id, loan_code, term_number, plan_name_snapshot, status, principal_amount, daily_installment, duration_days, start_date, expected_end_date, closed_date, total_contractual_repayment, total_actual_received, total_approved_adjustments, remaining_contractual_repayment), customers(id, customer_code, full_name, mobile_number)"
+        )
+        .eq("scheduled_date", date)
+        .neq("status", "CANCELLED")
+        .order("created_at", { ascending: true });
+      if (loanId) query = query.eq("loan_id", loanId);
+      if (customerId) query = query.eq("customer_id", customerId);
+      return query;
+    });
+
+    // Exclude overlapping post-closure rows from closed loans & dedupe by customer (preferring ACTIVE / latest term)
+    const filteredScheds = rawSchedules.filter((s) => {
+      const lObj = (Array.isArray(s.loans) ? s.loans[0] : s.loans) as {
+        status?: string;
+        closed_date?: string | null;
+      } | null;
+      if (
+        lObj &&
+        (lObj.status === "PRECLOSED" || lObj.status === "COMPLETED") &&
+        lObj.closed_date &&
+        date > lObj.closed_date
+      ) {
+        return false;
+      }
+      return true;
+    });
+    const dedupMap = new Map<string, (typeof filteredScheds)[number]>();
+    for (const s of filteredScheds) {
+      const prev = dedupMap.get(s.customer_id);
+      if (!prev) {
+        dedupMap.set(s.customer_id, s);
+        continue;
+      }
+      const prevL = (Array.isArray(prev.loans) ? prev.loans[0] : prev.loans) as { status?: string; term_number?: number } | null;
+      const curL = (Array.isArray(s.loans) ? s.loans[0] : s.loans) as { status?: string; term_number?: number } | null;
+      if (
+        (curL?.status === "ACTIVE" && prevL?.status !== "ACTIVE") ||
+        (Number(curL?.term_number ?? 1) > Number(prevL?.term_number ?? 1) && !(prevL?.status === "ACTIVE" && curL?.status !== "ACTIVE"))
+      ) {
+        dedupMap.set(s.customer_id, s);
+      }
+    }
+    const schedules = Array.from(dedupMap.values());
+
+    const [approvalRes, activeLoans] = await Promise.all([
       admin
         .from("daily_collection_approvals")
         .select("*")

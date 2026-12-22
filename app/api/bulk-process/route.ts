@@ -7,9 +7,9 @@ import { fetchAllRows } from "@/lib/supabase/paginate";
 import { getTodayIST } from "@/lib/calculations/date";
 import { parseBulkLoansCsv, type ParsedBulkRow } from "@/lib/bulk/csv-parser";
 import { createLoanWithScheduleSafe } from "@/lib/loans/create-loan";
-import { refreshApprovalTotalsForDate } from "@/lib/collections/backfill";
 import { findMarathiCustomerMatches } from "@/lib/names/marathi-match";
 import { getLoanDisbursedDate } from "@/lib/calculations/user-edit-preview";
+import { cleanupPostClosureSchedulesAndPayments } from "@/lib/loans/close-cleanup";
 import type { LoanPlan } from "@/types/database";
 
 const previewSchema = z.object({
@@ -389,15 +389,13 @@ export async function POST(request: NextRequest) {
           });
           if (closeErr) throw new Error(closeErr.message);
 
-          const { data: existingApp } = await admin
-            .from("daily_collection_approvals")
-            .select("id")
-            .eq("collection_date", closureDate)
-            .eq("status", "APPROVED")
-            .maybeSingle();
-          if (existingApp) {
-            await refreshApprovalTotalsForDate(admin, closureDate, actor.userId);
-          }
+          // Reverse any post-closure auto-paid entries & cancel ALL schedules > closure date
+          await cleanupPostClosureSchedulesAndPayments(
+            admin,
+            oldLoan.id,
+            closureDate,
+            actor.userId
+          );
 
           // Per-customer audit record for pre-closure inside bulk batch
           await admin.from("audit_logs").insert({
