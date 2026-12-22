@@ -5,6 +5,7 @@ import { getTodayIST, addDaysISO } from "@/lib/calculations/date";
 import { apiErrorResponse } from "@/lib/api/response";
 import { fetchAllRows } from "@/lib/supabase/paginate";
 import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
+import { filterLatestLoansForCalculation } from "@/lib/calculations/user-edit-preview";
 import { ensureFirstRunBackfill } from "@/lib/collections/backfill";
 
 export async function GET(request: NextRequest) {
@@ -44,20 +45,22 @@ export async function GET(request: NextRequest) {
     });
 
     const allLoans = loans.filter((l) => l.status !== "CANCELLED");
-    const openLoansList = allLoans.filter((l) => l.status === "ACTIVE");
+    // Latest-loan-only rule: superseded previous closed loans are tracking-only and excluded from calculations
+    const { activeCalculationLoans, supersededLoanIds } = filterLatestLoansForCalculation(allLoans);
+    const openLoansList = activeCalculationLoans.filter((l) => l.status === "ACTIVE");
     const completedLoans = allLoans.filter((l) => l.status === "COMPLETED").length;
     const preclosedLoans = allLoans.filter((l) => l.status === "PRECLOSED").length;
 
-    const principalDisbursed = allLoans.reduce((acc, l) => acc + Number(l.principal_amount), 0);
+    const principalDisbursed = activeCalculationLoans.reduce((acc, l) => acc + Number(l.principal_amount), 0);
     const dailyRecoveryTarget = openLoansList.reduce(
       (acc, l) => acc + Number(l.daily_installment),
       0
     );
-    const contractualRepaymentAmount = allLoans.reduce(
+    const contractualRepaymentAmount = activeCalculationLoans.reduce(
       (acc, l) => acc + Number(l.total_contractual_repayment),
       0
     );
-    const actualCollectionReceived = allLoans.reduce(
+    const actualCollectionReceived = activeCalculationLoans.reduce(
       (acc, l) => acc + Number(l.total_actual_received),
       0
     );
@@ -66,9 +69,10 @@ export async function GET(request: NextRequest) {
       0
     );
 
-    // 2b. Reconciliation mismatches (daysCompleted * daily_installment != total_actual_received)
+    // 2b. Reconciliation mismatches (only latest active calculation loans, excluding history-only superseded loans)
     const mismatchLoans = [];
-    for (const l of allLoans) {
+    for (const l of activeCalculationLoans) {
+      if (supersededLoanIds.has(l.id)) continue;
       const recon = calculateLoanReconciliation(l, todayIST);
       if (recon.isMismatch && (recon.severity === "SHORT" || recon.severity === "AHEAD")) {
         const cObj = Array.isArray(l.customers) ? l.customers[0] : l.customers;
@@ -284,7 +288,7 @@ export async function GET(request: NextRequest) {
       backfillResult,
       kpis: {
         totalCustomers: totalCustomers ?? 0,
-        totalLoansCount: allLoans.length,
+        totalLoansCount: activeCalculationLoans.length,
         openLoansCount: openLoansList.length,
         completedLoans,
         preclosedLoans,

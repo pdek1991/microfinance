@@ -12,6 +12,8 @@ import { Input, Select } from "@/components/ui/input";
 import { StatusBadge } from "@/components/StatusBadge";
 import { formatDateDDMMYYYY, getTodayIST } from "@/lib/calculations/date";
 import { formatINR } from "@/lib/calculations/money";
+import { filterLatestLoansForCalculation, getLoanDisbursedDate } from "@/lib/calculations/user-edit-preview";
+import { UserManagementDialog, type UserDialogTab } from "@/components/UserManagementDialog";
 import type { LoanReconciliation } from "@/lib/calculations/reconciliation";
 import type {
   CollectionSchedule,
@@ -34,7 +36,8 @@ import {
 
 interface LoanWithCustomer extends Loan {
   customers?: Customer;
-  reconciliation?: LoanReconciliation;
+  reconciliation?: LoanReconciliation | null;
+  is_superseded?: boolean;
 }
 
 function LoansInner() {
@@ -54,6 +57,7 @@ function LoansInner() {
   // Selected user & loan term detail state
   const [selectedLoan, setSelectedLoan] = useState<LoanWithCustomer | null>(null);
   const [customerTerms, setCustomerTerms] = useState<Loan[]>([]);
+  const [supersededLoanIds, setSupersededLoanIds] = useState<string[]>([]);
   const [schedules, setSchedules] = useState<CollectionSchedule[]>([]);
   const [selectedMonth, setSelectedMonth] = useState<string>(getTodayIST().slice(0, 7));
   const [editAmounts, setEditAmounts] = useState<Record<string, string>>({});
@@ -61,22 +65,8 @@ function LoansInner() {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
-  // Close loan modal state
-  const [showCloseForm, setShowCloseForm] = useState(false);
-  const [closureType, setClosureType] = useState<"FULL_COMPLETION" | "PRECLOSURE">("FULL_COMPLETION");
-  const [settlementAmt, setSettlementAmt] = useState("0");
-  const [adjustmentAmt, setAdjustmentAmt] = useState("0");
-  const [adjustmentReason, setAdjustmentReason] = useState("");
-
-  // Edit user name / loan amount / repayable amount modal state
-  const [showEditForm, setShowEditForm] = useState(false);
-  const [editCustomerName, setEditCustomerName] = useState("");
-  const [editPrincipal, setEditPrincipal] = useState("");
-  const [editRepayable, setEditRepayable] = useState("");
-  const [editDaily, setEditDaily] = useState("");
-  const [editDuration, setEditDuration] = useState("");
-  const [editReason, setEditReason] = useState("");
-  const [savingEdit, setSavingEdit] = useState(false);
+  // Unified Edit / Preclose / New Loan Dialog state
+  const [dialogTab, setDialogTab] = useState<UserDialogTab | null>(null);
 
   const loadDirectory = useCallback(async () => {
     setLoadingList(true);
@@ -85,6 +75,7 @@ function LoansInner() {
       if (loansRes.ok) {
         const data = await loansRes.json();
         setAllLoans(data.loans ?? []);
+        setSupersededLoanIds(data.supersededLoanIds ?? []);
       }
     } finally {
       setLoadingList(false);
@@ -104,6 +95,7 @@ function LoansInner() {
         const loanObj: LoanWithCustomer = data.loan;
         setSelectedLoan(loanObj);
         setCustomerTerms(data.customerLoans ?? []);
+        if (data.supersededLoanIds) setSupersededLoanIds(data.supersededLoanIds);
         const scheds: CollectionSchedule[] = data.schedules ?? [];
         setSchedules(scheds);
         const initEdits: Record<string, string> = {};
@@ -117,16 +109,6 @@ function LoansInner() {
           );
         }
         setEditAmounts(initEdits);
-        setSettlementAmt(String(loanObj?.remaining_contractual_repayment ?? 0));
-
-        // Pre-populate edit form
-        const cust = Array.isArray(loanObj.customers) ? loanObj.customers[0] : loanObj.customers;
-        setEditCustomerName(cust?.full_name ?? "");
-        setEditPrincipal(String(loanObj.principal_amount));
-        setEditRepayable(String(loanObj.total_contractual_repayment));
-        setEditDaily(String(loanObj.daily_installment));
-        setEditDuration(String(loanObj.duration_days));
-        setEditReason("");
 
         const currentYm = getTodayIST().slice(0, 7);
         const loanMonths = Array.from(new Set(scheds.map((s) => s.scheduled_date.slice(0, 7))));
@@ -198,21 +180,26 @@ function LoansInner() {
     [searchMatchedLoans, searchText]
   );
 
-  // Portfolio totals matching Dashboard
+  // Portfolio totals matching Dashboard (LATEST LOAN PER CUSTOMER ONLY — previous closed terms excluded)
   const portfolioStats = useMemo(() => {
-    const open = nonCancelledLoans.filter((l) => l.status === "ACTIVE");
+    const { activeCalculationLoans, supersededLoanIds: supSet } =
+      filterLatestLoansForCalculation(nonCancelledLoans);
+    const open = activeCalculationLoans.filter((l) => l.status === "ACTIVE");
     const completed = nonCancelledLoans.filter((l) => l.status === "COMPLETED");
     const preclosed = nonCancelledLoans.filter((l) => l.status === "PRECLOSED");
-    const mismatched = nonCancelledLoans.filter((l) => l.reconciliation?.isMismatch);
+    const mismatched = activeCalculationLoans.filter(
+      (l) => !supSet.has(l.id) && l.reconciliation?.isMismatch
+    );
     return {
-      totalCount: nonCancelledLoans.length,
+      totalCount: activeCalculationLoans.length,
+      allTermsCount: nonCancelledLoans.length,
       openCount: open.length,
       completedCount: completed.length,
       preclosedCount: preclosed.length,
       mismatchCount: mismatched.length,
-      principalDisbursed: nonCancelledLoans.reduce((a, l) => a + Number(l.principal_amount), 0),
-      totalReceivable: nonCancelledLoans.reduce((a, l) => a + Number(l.total_contractual_repayment), 0),
-      totalReceived: nonCancelledLoans.reduce((a, l) => a + Number(l.total_actual_received), 0),
+      principalDisbursed: activeCalculationLoans.reduce((a, l) => a + Number(l.principal_amount), 0),
+      totalReceivable: activeCalculationLoans.reduce((a, l) => a + Number(l.total_contractual_repayment), 0),
+      totalReceived: activeCalculationLoans.reduce((a, l) => a + Number(l.total_actual_received), 0),
       totalPending: open.reduce((a, l) => a + Number(l.remaining_contractual_repayment), 0),
     };
   }, [nonCancelledLoans]);
@@ -236,7 +223,7 @@ function LoansInner() {
     setSelectedLoan(null);
     setSchedules([]);
     setCustomerTerms([]);
-    setShowEditForm(false);
+    setDialogTab(null);
     router.push("/loans");
   };
 
@@ -272,70 +259,6 @@ function LoansInner() {
     });
     if (selectedLoan) {
       await Promise.all([loadLoanDetail(selectedLoan.id), loadDirectory()]);
-    }
-  };
-
-  const handleCloseLoan = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedLoan) return;
-    setFeedback(null);
-    const res = await fetch("/api/loans/close", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        loan_id: selectedLoan.id,
-        closure_type: closureType,
-        closure_date: getTodayIST(),
-        settlement_amount: Number(settlementAmt),
-        adjustment_amount: Number(adjustmentAmt),
-        adjustment_reason: adjustmentReason || null,
-        payment_mode: "CASH",
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setFeedback({ type: "err", text: lang === "mr" ? data.message_mr || data.message : data.message });
-      return;
-    }
-    setShowCloseForm(false);
-    setFeedback({
-      type: "ok",
-      text: lang === "mr" ? "कर्ज यशस्वीरीत्या बंद झाले." : "Loan closed successfully.",
-    });
-    await Promise.all([loadLoanDetail(selectedLoan.id), loadDirectory()]);
-  };
-
-  const handleEditLoanSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedLoan) return;
-    setFeedback(null);
-    setSavingEdit(true);
-    try {
-      const res = await fetch(`/api/loans/${selectedLoan.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customer_name: editCustomerName.trim(),
-          principal_amount: Number(editPrincipal),
-          total_contractual_repayment: Number(editRepayable),
-          daily_installment: Number(editDaily),
-          duration_days: Number.parseInt(editDuration, 10),
-          reason: editReason.trim() || "Admin edited user/loan details",
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setFeedback({ type: "err", text: lang === "mr" ? data.message_mr || data.message : data.message });
-        return;
-      }
-      setShowEditForm(false);
-      setFeedback({
-        type: "ok",
-        text: lang === "mr" ? "ग्राहक व कर्ज माहिती अद्ययावत झाली." : "Customer & loan details updated.",
-      });
-      await Promise.all([loadLoanDetail(selectedLoan.id), loadDirectory()]);
-    } finally {
-      setSavingEdit(false);
     }
   };
 
@@ -526,8 +449,9 @@ function LoansInner() {
                     {filteredLoans.map((l) => {
                       const c = Array.isArray(l.customers) ? l.customers[0] : l.customers;
                       const recon = l.reconciliation;
-                      const isShort = recon?.severity === "SHORT";
-                      const isAhead = recon?.severity === "AHEAD";
+                      const isHistoryOnly = Boolean(l.is_superseded || supersededLoanIds.includes(l.id));
+                      const isShort = !isHistoryOnly && recon?.severity === "SHORT";
+                      const isAhead = !isHistoryOnly && recon?.severity === "AHEAD";
                       return (
                         <button
                           key={l.id}
@@ -538,6 +462,8 @@ function LoansInner() {
                               ? "border-rose-300 bg-rose-50/50"
                               : isAhead
                               ? "border-amber-300 bg-amber-50/40"
+                              : isHistoryOnly
+                              ? "bg-slate-50/70 opacity-85"
                               : "bg-white"
                           }`}
                         >
@@ -548,6 +474,11 @@ function LoansInner() {
                               </p>
                               <p className="font-mono text-xs text-primary">
                                 {l.loan_code} • Term #{l.term_number ?? 1}
+                                {isHistoryOnly && (
+                                  <span className="ml-1.5 rounded bg-slate-200 px-1.5 py-0.5 font-sans text-[10px] font-bold text-slate-700">
+                                    {lang === "mr" ? "फक्त इतिहासासाठी" : "History Only"}
+                                  </span>
+                                )}
                               </p>
                             </div>
                             <StatusBadge status={l.status} />
@@ -574,7 +505,11 @@ function LoansInner() {
                             <span className="text-slate-500">
                               {formatDateDDMMYYYY(l.start_date)} → {formatDateDDMMYYYY(l.expected_end_date)}
                             </span>
-                            {recon?.isMismatch ? (
+                            {isHistoryOnly ? (
+                              <span className="text-slate-500 font-medium">
+                                {lang === "mr" ? "गणनेत समाविष्ट नाही" : "Excluded from totals"}
+                              </span>
+                            ) : recon?.isMismatch ? (
                               <span
                                 className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-bold ${
                                   isShort
@@ -623,31 +558,33 @@ function LoansInner() {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => setShowEditForm(!showEditForm)}
+                    onClick={() => setDialogTab("edit")}
                     className="gap-1.5"
                   >
                     <Pencil className="h-4 w-4" />
-                    {lang === "mr" ? "नाव / कर्ज रक्कम बदला" : "Edit Name / Loan"}
+                    {lang === "mr" ? "नाव / तारीख / कर्ज बदला" : "Edit User / Date / Loan"}
                   </Button>
                 )}
                 {isAdmin && selectedLoan.status === "ACTIVE" && (
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => setShowCloseForm(!showCloseForm)}
+                    onClick={() => setDialogTab("preclose")}
                     className="gap-1.5"
                   >
                     <Lock className="h-4 w-4" />
                     {t.loans.precloseLoan}
                   </Button>
                 )}
-                {isAdmin && selectedLoan.status !== "ACTIVE" && (
-                  <Link href={`/customers/${selectedLoan.customer_id}`}>
-                    <Button size="sm" className="gap-1.5">
-                      <PlusCircle className="h-4 w-4" />
-                      {t.customers.newLoan}
-                    </Button>
-                  </Link>
+                {isAdmin && (
+                  <Button
+                    size="sm"
+                    onClick={() => setDialogTab("new_loan")}
+                    className="gap-1.5"
+                  >
+                    <PlusCircle className="h-4 w-4" />
+                    {t.customers.newLoan}
+                  </Button>
                 )}
               </div>
             </div>
@@ -656,7 +593,9 @@ function LoansInner() {
             {customerTerms.length > 1 && (
               <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-white p-3">
                 <span className="text-xs font-semibold text-slate-600">{t.loans.selectTerm}:</span>
-                {customerTerms.map((term, idx) => (
+                {customerTerms.map((term, idx) => {
+                  const isSup = supersededLoanIds.includes(term.id);
+                  return (
                   <Button
                     key={term.id}
                     size="sm"
@@ -668,9 +607,10 @@ function LoansInner() {
                   >
                     {idx === 0 && term.status === "ACTIVE"
                       ? `Current (Term #${term.term_number ?? 1} - ${term.loan_code})`
-                      : `Previous (Term #${term.term_number ?? 1} - ${term.loan_code} - ${term.status})`}
+                      : `Previous (Term #${term.term_number ?? 1} - ${term.loan_code} - ${term.status}${isSup ? (lang === "mr" ? " • फक्त इतिहासासाठी" : " • History Only") : ""})`}
                   </Button>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -690,12 +630,23 @@ function LoansInner() {
                       </span>
                     </CardTitle>
                     <p className="text-xs text-slate-500">
-                      {selectedLoan.plan_name_snapshot} • {formatDateDDMMYYYY(selectedLoan.start_date)} →{" "}
+                      {selectedLoan.plan_name_snapshot} •{" "}
+                      {lang === "mr" ? "कर्ज दिले:" : "Loan Given:"}{" "}
+                      <strong>{formatDateDDMMYYYY(getLoanDisbursedDate(selectedLoan.start_date))}</strong> •{" "}
+                      {lang === "mr" ? "दैनिक वसुली सुरू:" : "Daily Collection Starts:"}{" "}
+                      <strong>{formatDateDDMMYYYY(selectedLoan.start_date)}</strong> →{" "}
                       {formatDateDDMMYYYY(selectedLoan.expected_end_date)}
                       {selectedLoan.closed_date
                         ? ` • ${t.loans.closedDate}: ${formatDateDDMMYYYY(selectedLoan.closed_date)}`
                         : ""}
                     </p>
+                    {supersededLoanIds.includes(selectedLoan.id) && (
+                      <p className="mt-1 inline-block rounded bg-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                        {lang === "mr"
+                          ? "मागील कर्ज (फक्त इतिहासासाठी) — एकूण गणनेत समाविष्ट नाही"
+                          : "Previous Loan (History Only) — Excluded from all calculations"}
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     <StatusBadge status={selectedLoan.status} />
@@ -763,159 +714,23 @@ function LoansInner() {
               </CardContent>
             </Card>
 
-            {/* Admin Edit Name / Loan Amount / Repayable Amount Form */}
-            {isAdmin && showEditForm && (
-              <Card className="border-sky-300 bg-sky-50/30">
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-base">
-                    {lang === "mr"
-                      ? "ग्राहक नाव, मुद्दल, परतफेड व दैनिक हप्ता सुधारा"
-                      : "Edit Customer Name, Loan Amount & Repayable Amount"}
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <form onSubmit={handleEditLoanSave} className="grid gap-3 sm:grid-cols-3">
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold">{t.customers.fullName} *</label>
-                      <Input
-                        required
-                        value={editCustomerName}
-                        onChange={(e) => setEditCustomerName(e.target.value)}
-                        className="h-10 bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold">
-                        {t.loans.originalPrincipal} (₹) *
-                      </label>
-                      <Input
-                        type="number"
-                        min="1"
-                        step="0.01"
-                        required
-                        value={editPrincipal}
-                        onChange={(e) => setEditPrincipal(e.target.value)}
-                        className="h-10 bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold">
-                        {t.loans.totalContractualRepayment} (₹) *
-                      </label>
-                      <Input
-                        type="number"
-                        min="1"
-                        step="0.01"
-                        required
-                        value={editRepayable}
-                        onChange={(e) => setEditRepayable(e.target.value)}
-                        className="h-10 bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold">
-                        {t.loans.dailyInstallment} (₹) *
-                      </label>
-                      <Input
-                        type="number"
-                        min="1"
-                        step="0.01"
-                        required
-                        value={editDaily}
-                        onChange={(e) => setEditDaily(e.target.value)}
-                        className="h-10 bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold">{t.loans.durationDays} *</label>
-                      <Input
-                        type="number"
-                        min="1"
-                        max="3650"
-                        required
-                        value={editDuration}
-                        onChange={(e) => setEditDuration(e.target.value)}
-                        className="h-10 bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold">{t.common.reason}</label>
-                      <Input
-                        value={editReason}
-                        onChange={(e) => setEditReason(e.target.value)}
-                        placeholder={lang === "mr" ? "बदलाचे कारण" : "Reason for edit"}
-                        className="h-10 bg-white"
-                      />
-                    </div>
-                    <div className="sm:col-span-3 flex gap-2">
-                      <Button type="submit" disabled={savingEdit}>
-                        {savingEdit ? t.common.loading : t.common.save}
-                      </Button>
-                      <Button type="button" variant="outline" onClick={() => setShowEditForm(false)}>
-                        {t.common.cancel}
-                      </Button>
-                    </div>
-                  </form>
-                </CardContent>
-              </Card>
-            )}
-
-            {/* Admin Close / Preclose Panel */}
-            {isAdmin && showCloseForm && selectedLoan.status === "ACTIVE" && (
-              <Card className="border-amber-300">
-                <CardHeader>
-                  <CardTitle className="text-base">{t.loans.precloseLoan}</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <form onSubmit={handleCloseLoan} className="grid gap-3 sm:grid-cols-4">
-                    <div>
-                      <label className="mb-1 block text-xs font-medium">Type</label>
-                      <Select
-                        value={closureType}
-                        onChange={(e) =>
-                          setClosureType(e.target.value as "FULL_COMPLETION" | "PRECLOSURE")
-                        }
-                      >
-                        <option value="FULL_COMPLETION">FULL_COMPLETION</option>
-                        <option value="PRECLOSURE">PRECLOSURE</option>
-                      </Select>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium">{t.loans.settlementAmount}</label>
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={settlementAmt}
-                        onChange={(e) => setSettlementAmt(e.target.value)}
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium">{t.loans.adjustmentAmount}</label>
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={adjustmentAmt}
-                        onChange={(e) => setAdjustmentAmt(e.target.value)}
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium">{t.loans.adjustmentReason}</label>
-                      <Input
-                        value={adjustmentReason}
-                        onChange={(e) => setAdjustmentReason(e.target.value)}
-                      />
-                    </div>
-                    <div className="sm:col-span-4 flex gap-2">
-                      <Button type="submit">{t.common.confirm}</Button>
-                      <Button type="button" variant="outline" onClick={() => setShowCloseForm(false)}>
-                        {t.common.cancel}
-                      </Button>
-                    </div>
-                  </form>
-                </CardContent>
-              </Card>
+            {dialogTab && selectedLoan && (
+              <UserManagementDialog
+                customerId={selectedLoan.customer_id}
+                initialLoanId={selectedLoan.id}
+                initialTab={dialogTab}
+                onClose={() => setDialogTab(null)}
+                onSuccess={async (msg, createdLoanId) => {
+                  setDialogTab(null);
+                  if (msg) setFeedback({ type: "ok", text: msg });
+                  if (createdLoanId) {
+                    await loadDirectory();
+                    router.push(`/loans?customerId=${selectedLoan.customer_id}&loanId=${createdLoanId}`);
+                  } else {
+                    await Promise.all([loadLoanDetail(selectedLoan.id), loadDirectory()]);
+                  }
+                }}
+              />
             )}
 
             {/* Month Filter Bar */}

@@ -5,6 +5,7 @@ import { createLoanSchema } from "@/lib/validation/schemas";
 import { apiErrorResponse } from "@/lib/api/response";
 import { fetchAllRows } from "@/lib/supabase/paginate";
 import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
+import { filterLatestLoansForCalculation } from "@/lib/calculations/user-edit-preview";
 import { getTodayIST } from "@/lib/calculations/date";
 import { markNewLoanPaidFromStart, syncTenureCompletions } from "@/lib/collections/backfill";
 
@@ -52,12 +53,17 @@ export async function GET(request: NextRequest) {
       });
     }
 
+    const { supersededLoanIds } = filterLatestLoansForCalculation(loans);
     const enrichedLoans = loans.map((l) => ({
       ...l,
-      reconciliation: calculateLoanReconciliation(l, todayIST),
+      is_superseded: supersededLoanIds.has(l.id),
+      reconciliation: supersededLoanIds.has(l.id) ? null : calculateLoanReconciliation(l, todayIST),
     }));
 
-    return NextResponse.json({ loans: enrichedLoans });
+    return NextResponse.json({
+      loans: enrichedLoans,
+      supersededLoanIds: Array.from(supersededLoanIds),
+    });
   } catch (err) {
     return apiErrorResponse(err);
   }

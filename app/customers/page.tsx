@@ -12,8 +12,10 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { formatDateDDMMYYYY, getTodayIST } from "@/lib/calculations/date";
 import { formatINR } from "@/lib/calculations/money";
 import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
+import { getLoanDisbursedDate, getCollectionStartFromDisbursedDate } from "@/lib/calculations/user-edit-preview";
+import { UserManagementDialog, type UserDialogTab } from "@/components/UserManagementDialog";
 import type { Customer, Loan, LoanPlan } from "@/types/database";
-import { Search, UserPlus, AlertCircle, ChevronRight, Pencil, AlertTriangle } from "lucide-react";
+import { Search, UserPlus, AlertCircle, ChevronRight, Pencil, AlertTriangle, Trash2, PlusCircle } from "lucide-react";
 
 interface CustomerWithLoans extends Customer {
   loans?: Loan[];
@@ -34,12 +36,10 @@ function CustomersInner() {
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(openCreateParam);
 
-  // Edit customer modal state
-  const [editingCustomer, setEditingCustomer] = useState<CustomerWithLoans | null>(null);
-  const [editCustName, setEditCustName] = useState("");
-  const [editCustMobile, setEditCustMobile] = useState("");
-  const [editCustAddress, setEditCustAddress] = useState("");
-  const [savingCustEdit, setSavingCustEdit] = useState(false);
+  // Unified UserManagementDialog state (edit everything, preclose, new loan, delete untagged)
+  const [dialogCustomerId, setDialogCustomerId] = useState<string | null>(null);
+  const [dialogLoanId, setDialogLoanId] = useState<string | null>(null);
+  const [dialogTab, setDialogTab] = useState<UserDialogTab>("edit");
 
   // Unified Customer + Loan (including historical data) form state
   const [fullName, setFullName] = useState("");
@@ -50,7 +50,8 @@ function CustomersInner() {
   const [principalAmount, setPrincipalAmount] = useState("");
   const [dailyAmount, setDailyAmount] = useState("");
   const [totalReceivable, setTotalReceivable] = useState("");
-  const [startDate, setStartDate] = useState(getTodayIST());
+  const [disbursedDate, setDisbursedDate] = useState(getTodayIST());
+  const [startDate, setStartDate] = useState(getCollectionStartFromDisbursedDate(getTodayIST()));
   const [historicalReceived, setHistoricalReceived] = useState("0");
   const [markPaidFromStart, setMarkPaidFromStart] = useState(true);
   const [allowExistingClosed, setAllowExistingClosed] = useState(false);
@@ -149,7 +150,7 @@ function CustomersInner() {
           full_name: fullName.trim(),
           mobile_number: mobileNumber.trim(),
           address: address.trim(),
-          registration_date: startDate,
+          registration_date: disbursedDate,
           notes: notes || null,
           create_loan: true,
           allow_existing_closed_customer: allowExistingClosed,
@@ -195,43 +196,16 @@ function CustomersInner() {
     }
   };
 
-  const openEditModal = (c: CustomerWithLoans, e: React.MouseEvent) => {
+  const openUserDialog = (
+    c: CustomerWithLoans,
+    e: React.MouseEvent,
+    tab: UserDialogTab = "edit",
+    loanId?: string | null
+  ) => {
     e.stopPropagation();
-    setEditingCustomer(c);
-    setEditCustName(c.full_name);
-    setEditCustMobile(c.mobile_number ?? "");
-    setEditCustAddress(c.address ?? "");
-  };
-
-  const handleSaveCustomerEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingCustomer) return;
-    setSavingCustEdit(true);
-    setFeedback(null);
-    try {
-      const res = await fetch(`/api/customers/${editingCustomer.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          full_name: editCustName.trim(),
-          mobile_number: editCustMobile.trim(),
-          address: editCustAddress.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setFeedback({ type: "err", text: lang === "mr" ? data.message_mr || data.message : data.message });
-        return;
-      }
-      setEditingCustomer(null);
-      setFeedback({
-        type: "ok",
-        text: lang === "mr" ? "ग्राहक माहिती जतन झाली." : "Customer details updated.",
-      });
-      loadData();
-    } finally {
-      setSavingCustEdit(false);
-    }
+    setDialogCustomerId(c.id);
+    setDialogLoanId(loanId ?? null);
+    setDialogTab(tab);
   };
 
   const todayIST = getTodayIST();
@@ -421,13 +395,32 @@ function CustomersInner() {
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-semibold">{t.loans.startDate} *</label>
+                  <label className="mb-1 block text-xs font-semibold">
+                    {lang === "mr" ? "कर्ज दिलेला दिनांक (आज)" : "Loan Given Date"} *
+                  </label>
+                  <Input
+                    type="date"
+                    required
+                    value={disbursedDate}
+                    onChange={(e) => {
+                      const d = e.target.value;
+                      setDisbursedDate(d);
+                      if (d) setStartDate(getCollectionStartFromDisbursedDate(d));
+                    }}
+                    className="h-10"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-primary">
+                    {lang === "mr" ? "दैनिक वसुली सुरुवात दिनांक (उद्यापासून)" : "Daily Collection Start Date"} *
+                  </label>
                   <Input
                     type="date"
                     required
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
-                    className="h-10"
+                    className="h-10 border-primary/50"
                   />
                 </div>
 
@@ -559,14 +552,28 @@ function CustomersInner() {
                     </div>
                     <div className="flex items-center gap-1.5">
                       {isAdmin && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={(e) => openEditModal(c, e)}
-                          className="h-7 px-2 text-xs"
-                        >
-                          <Pencil className="h-3 w-3" />
-                        </Button>
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={(e) => openUserDialog(c, e, "edit", primaryLoan?.id)}
+                            className="h-7 px-2 text-xs"
+                            title={lang === "mr" ? "संपूर्ण संपादन" : "Edit User & Loan"}
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </Button>
+                          {loansCount === 0 && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={(e) => openUserDialog(c, e, "delete", null)}
+                              className="h-7 px-2 text-xs text-rose-700 border-rose-200 hover:bg-rose-50"
+                              title={lang === "mr" ? "ग्राहक हटवा" : "Delete Untagged User"}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </Button>
+                          )}
+                        </>
                       )}
                       {primaryLoan && <StatusBadge status={primaryLoan.status} />}
                       <ChevronRight className="h-4 w-4 text-slate-400" />
@@ -628,7 +635,7 @@ function CustomersInner() {
                 <tr>
                   <th className="px-3 py-3">{t.customers.fullName}</th>
                   <th className="px-3 py-3">{t.loans.originalPrincipal}</th>
-                  <th className="px-3 py-3">{t.loans.startDate}</th>
+                  <th className="px-3 py-3">{lang === "mr" ? "दैनिक वसुली सुरू" : "Collection Start"}</th>
                   <th className="px-3 py-3">{t.loans.expectedEndDate}</th>
                   <th className="px-3 py-3">{t.loans.dailyInstallment}</th>
                   <th className="px-3 py-3">{t.loans.totalContractualRepayment}</th>
@@ -679,7 +686,16 @@ function CustomersInner() {
                         {primaryLoan ? formatINR(primaryLoan.principal_amount) : "-"}
                       </td>
                       <td className="px-3 py-3">
-                        {primaryLoan ? formatDateDDMMYYYY(primaryLoan.start_date) : "-"}
+                        {primaryLoan ? (
+                          <div>
+                            <p className="font-semibold text-slate-800">{formatDateDDMMYYYY(primaryLoan.start_date)}</p>
+                            <p className="text-[10px] text-slate-500">
+                              {lang === "mr" ? "दिले:" : "Given:"} {formatDateDDMMYYYY(getLoanDisbursedDate(primaryLoan.start_date))}
+                            </p>
+                          </div>
+                        ) : (
+                          "-"
+                        )}
                       </td>
                       <td className="px-3 py-3">
                         {primaryLoan ? formatDateDDMMYYYY(primaryLoan.expected_end_date) : "-"}
@@ -703,15 +719,39 @@ function CustomersInner() {
                       </td>
                       {isAdmin && (
                         <td className="px-3 py-3">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={(e) => openEditModal(c, e)}
-                            className="h-7 gap-1 px-2 text-xs"
-                          >
-                            <Pencil className="h-3 w-3" />
-                            {t.common.edit}
-                          </Button>
+                          <div className="flex items-center gap-1">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={(e) => openUserDialog(c, e, "edit", primaryLoan?.id)}
+                              className="h-7 gap-1 px-2 text-xs"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              {t.common.edit}
+                            </Button>
+                            {(!primaryLoan || primaryLoan.status !== "ACTIVE") && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={(e) => openUserDialog(c, e, "new_loan", primaryLoan?.id)}
+                                className="h-7 px-2 text-xs text-primary"
+                                title={t.customers.newLoan}
+                              >
+                                <PlusCircle className="h-3 w-3" />
+                              </Button>
+                            )}
+                            {loansCount === 0 && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={(e) => openUserDialog(c, e, "delete", null)}
+                                className="h-7 px-2 text-xs text-rose-700 border-rose-200 hover:bg-rose-50"
+                                title={lang === "mr" ? "ग्राहक हटवा" : "Delete Untagged User"}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </Button>
+                            )}
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -724,54 +764,18 @@ function CustomersInner() {
         </Card>
       </div>
 
-      {editingCustomer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <Card className="w-full max-w-md bg-white shadow-2xl">
-            <CardHeader>
-              <CardTitle className="text-base">
-                {lang === "mr" ? "ग्राहक माहिती सुधारा" : "Edit Customer Details"}
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <form onSubmit={handleSaveCustomerEdit} className="space-y-3">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">{t.customers.fullName} *</label>
-                  <Input
-                    required
-                    value={editCustName}
-                    onChange={(e) => setEditCustName(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">{t.customers.mobileNumber}</label>
-                  <Input
-                    value={editCustMobile}
-                    onChange={(e) => setEditCustMobile(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">{t.customers.address}</label>
-                  <Input
-                    value={editCustAddress}
-                    onChange={(e) => setEditCustAddress(e.target.value)}
-                  />
-                </div>
-                <div className="flex gap-2 pt-2">
-                  <Button type="submit" disabled={savingCustEdit}>
-                    {savingCustEdit ? t.common.loading : t.common.save}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setEditingCustomer(null)}
-                  >
-                    {t.common.cancel}
-                  </Button>
-                </div>
-              </form>
-            </CardContent>
-          </Card>
-        </div>
+      {dialogCustomerId && (
+        <UserManagementDialog
+          customerId={dialogCustomerId}
+          initialLoanId={dialogLoanId}
+          initialTab={dialogTab}
+          onClose={() => setDialogCustomerId(null)}
+          onSuccess={(msg) => {
+            setDialogCustomerId(null);
+            if (msg) setFeedback({ type: "ok", text: msg });
+            loadData();
+          }}
+        />
       )}
     </AppShell>
   );

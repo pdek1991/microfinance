@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAllRows } from "@/lib/supabase/paginate";
 import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
+import { filterLatestLoansForCalculation } from "@/lib/calculations/user-edit-preview";
 import { getTodayIST } from "@/lib/calculations/date";
 import type { AllUsersTransactionsPdfInput, UserDailyLedgerSection } from "@/lib/reports/pdf-generator";
 
@@ -150,9 +151,11 @@ export async function buildAllUsersTransactionsReportData(
   let totalPortfolioReceived = 0;
   let totalPortfolioPending = 0;
 
+  const { supersededLoanIds } = filterLatestLoansForCalculation(loans);
   const users: UserDailyLedgerSection[] = [];
 
   for (const loan of loans) {
+    const isSuperseded = supersededLoanIds.has(loan.id);
     const cust = Array.isArray(loan.customers) ? loan.customers[0] : loan.customers;
     const loanScheds = schedByLoan.get(loan.id) ?? [];
 
@@ -164,7 +167,7 @@ export async function buildAllUsersTransactionsReportData(
     }
 
     const recon = calculateLoanReconciliation(loan, todayIST);
-    if (recon.isMismatch) mismatchCount += 1;
+    if (!isSuperseded && recon.isMismatch) mismatchCount += 1;
 
     const closure = closureMap.get(loan.id);
     let closureReason: string | null = null;
@@ -187,8 +190,10 @@ export async function buildAllUsersTransactionsReportData(
       completedLoansCount += 1;
     }
 
-    totalPortfolioReceived += Number(loan.total_actual_received);
-    totalPortfolioPending += Number(loan.remaining_contractual_repayment);
+    if (!isSuperseded) {
+      totalPortfolioReceived += Number(loan.total_actual_received);
+      totalPortfolioPending += loan.status === "ACTIVE" ? Number(loan.remaining_contractual_repayment) : 0;
+    }
 
     let cumulative = 0;
     const dailyRows = loanScheds.map((s) => {

@@ -39,9 +39,11 @@ export const updateCustomerSchema = z.object({
   full_name: z.string().trim().min(2).max(150).optional(),
   mobile_number: z.string().trim().max(20).optional(),
   address: z.string().trim().max(300).optional(),
+  registration_date: isoDateSchema.optional(),
   reference_id: z.string().trim().max(100).optional().nullable(),
   notes: z.string().trim().max(1000).optional().nullable(),
   status: z.enum(["ACTIVE", "ARCHIVED"]).optional(),
+  reason: z.string().trim().max(500).optional(),
 });
 
 export const createLoanPlanSchema = z.object({
@@ -81,11 +83,19 @@ export const createLoanSchema = z.object({
 
 export const editLoanAndCustomerSchema = z.object({
   customer_name: z.string().trim().min(2).max(150).optional(),
+  mobile_number: z.string().trim().max(20).optional(),
+  address: z.string().trim().max(300).optional(),
+  reference_id: z.string().trim().max(100).optional().nullable(),
+  customer_notes: z.string().trim().max(1000).optional().nullable(),
+  customer_status: z.enum(["ACTIVE", "ARCHIVED"]).optional(),
+  start_date: isoDateSchema.optional(),
   principal_amount: positiveAmountSchema.optional(),
   total_contractual_repayment: positiveAmountSchema.optional(),
   daily_installment: positiveAmountSchema.optional(),
   duration_days: z.number().int().positive().max(3650).optional(),
   notes: z.string().trim().max(500).optional().nullable(),
+  mark_paid_from_start: z.boolean().optional(),
+  sync_past_payments_to_new_daily: z.boolean().optional(),
   reason: z.string().trim().max(500).optional().default("Admin edited details"),
 });
 
