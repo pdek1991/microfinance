@@ -44,11 +44,16 @@ export function apiErrorResponse(err: unknown) {
       ? 404
       : 400;
 
+  const messageMr =
+    code === "DATABASE_ERROR" && rawMsg
+      ? `${bilingual.mr} (${rawMsg})`
+      : bilingual.mr;
+
   return NextResponse.json(
     {
       error: code,
       message: rawMsg || bilingual.en,
-      message_mr: bilingual.mr,
+      message_mr: messageMr,
     },
     { status }
   );

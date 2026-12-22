@@ -16,6 +16,7 @@ export const en: TranslationDictionary = {
     collections: "Daily Collection",
     calendar: "Calendar",
     reports: "Reports & PDF",
+    bulkProcess: "Bulk Process",
     auditLogs: "Audit Logs",
     guide: "User Guide",
     logout: "Sign Out",

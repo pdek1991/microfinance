@@ -7,7 +7,8 @@ import { fetchAllRows } from "@/lib/supabase/paginate";
 import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
 import { filterLatestLoansForCalculation } from "@/lib/calculations/user-edit-preview";
 import { getTodayIST } from "@/lib/calculations/date";
-import { markNewLoanPaidFromStart, syncTenureCompletions } from "@/lib/collections/backfill";
+import { syncTenureCompletions } from "@/lib/collections/backfill";
+import { createLoanWithScheduleSafe } from "@/lib/loans/create-loan";
 
 export async function GET(request: NextRequest) {
   try {
@@ -76,38 +77,20 @@ export async function POST(request: NextRequest) {
     const parsed = createLoanSchema.parse(body);
 
     const admin = createAdminClient();
-    const { data, error } = await admin.rpc("create_loan_with_schedule", {
-      p_customer_id: parsed.customer_id,
-      p_plan_id: parsed.plan_id ?? null,
-      p_start_date: parsed.start_date,
-      p_notes: parsed.notes ?? null,
-      p_actor_id: actor.userId,
-      p_principal_amount: parsed.principal_amount ?? null,
-      p_daily_installment: parsed.daily_installment ?? null,
-      p_duration_days: parsed.duration_days ?? null,
-      p_total_repayment: parsed.total_repayment ?? null,
-      p_plan_name: parsed.plan_name ?? null,
-      p_historical_received: parsed.historical_received ?? 0,
+    const finalLoan = await createLoanWithScheduleSafe(admin, {
+      customerId: parsed.customer_id,
+      planId: parsed.plan_id ?? null,
+      planName: parsed.plan_name ?? null,
+      principalAmount: parsed.principal_amount ?? null,
+      dailyInstallment: parsed.daily_installment ?? null,
+      durationDays: parsed.duration_days ?? null,
+      totalRepayment: parsed.total_repayment ?? null,
+      startDate: parsed.start_date,
+      historicalReceived: parsed.historical_received ?? 0,
+      markPaidFromStart: parsed.mark_paid_from_start !== false,
+      notes: parsed.notes ?? null,
+      actorId: actor.userId,
     });
-
-    if (error) {
-      throw new Error(error.message);
-    }
-
-    let finalLoan = data;
-    if (
-      data?.id &&
-      parsed.mark_paid_from_start !== false &&
-      (parsed.historical_received ?? 0) === 0
-    ) {
-      await markNewLoanPaidFromStart(admin, data.id, actor.userId);
-      const { data: refreshed } = await admin
-        .from("loans")
-        .select("*")
-        .eq("id", data.id)
-        .maybeSingle();
-      if (refreshed) finalLoan = refreshed;
-    }
 
     return NextResponse.json({ loan: finalLoan }, { status: 201 });
   } catch (err) {

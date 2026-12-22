@@ -44,7 +44,7 @@ export default async function RootLayout({
 
   return (
     <html lang={initialLang} className={`${notoDevanagari.variable} ${inter.variable}`}>
-      <body className="font-sans antialiased overflow-x-hidden">
+      <body className="font-sans antialiased overflow-x-clip">
         <AuthProvider initialProfile={initialProfile}>
           <LanguageProvider initialLang={initialLang}>{children}</LanguageProvider>
         </AuthProvider>

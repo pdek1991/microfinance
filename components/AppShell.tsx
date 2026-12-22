@@ -16,6 +16,7 @@ import {
   LogOut,
   Search,
   Lock,
+  Upload,
 } from "lucide-react";
 import { useLanguage } from "@/lib/i18n/context";
 import { useAuth } from "@/components/AuthProvider";
@@ -59,6 +60,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { href: "/loans/plans", label: t.nav.plans, icon: Layers },
     { href: "/calendar", label: t.nav.calendar, icon: CalendarDays },
     { href: "/reports", label: t.nav.reports, icon: FileText },
+    { href: "/bulk-process", label: t.nav.bulkProcess, icon: Upload, adminOnly: true },
     { href: "/audit-logs", label: t.nav.auditLogs, icon: History, adminOnly: true },
     { href: "/guide", label: t.nav.guide, icon: BookOpen, adminOnly: true },
   ].filter((item) => {
@@ -131,14 +133,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-screen bg-slate-50 pb-20 xl:pb-0">
+    <div className="flex min-h-screen bg-slate-50 pb-24 xl:pb-0">
       {/* Desktop Sidebar (xl+) */}
       <aside className="no-print hidden w-60 shrink-0 xl:block">{sidebarContent}</aside>
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Sticky Top Header + Top-Half Menu Bar (Mobile & Tablet) */}
-        <header className="no-print sticky top-0 z-30 border-b bg-white shadow-sm">
+        {/* Sticky/Fixed Top Header + Top-Half Menu Bar (Mobile & Tablet) */}
+        <header className="no-print fixed top-0 left-0 right-0 z-40 border-b bg-white shadow-sm xl:sticky xl:top-0">
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-4">
             <div className="flex items-center gap-2 flex-1 min-w-0">
               <Link href="/dashboard" className="xl:hidden shrink-0 font-bold text-xs sm:text-sm text-slate-900">
@@ -181,7 +183,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {/* Top Half of All Menus (Mobile & Tablet: < xl) */}
           <nav
             aria-label="Top navigation"
-            className="grid border-t border-slate-200 bg-slate-900 px-1 py-1 xl:hidden"
+            className="grid border-t border-slate-200 bg-slate-900 px-1 py-1.5 xl:hidden"
             style={{ gridTemplateColumns: `repeat(${topNavItems.length}, minmax(0, 1fr))` }}
           >
             {topNavItems.map((item) => {
@@ -192,13 +194,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   key={item.href}
                   href={item.href}
                   className={cn(
-                    "flex flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1.5 text-[10px] sm:text-xs font-medium transition-colors",
+                    "flex min-h-[54px] flex-col items-center justify-center gap-1 rounded-md px-1 py-1.5 text-[11px] sm:text-xs font-medium transition-colors",
                     isActive
                       ? "bg-primary text-white shadow-sm"
-                      : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                      : "text-slate-200 hover:bg-slate-800 hover:text-white"
                   )}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
+                  <Icon className="h-5 w-5 shrink-0" />
                   <span className="w-full truncate text-center leading-tight">{item.label}</span>
                 </Link>
               );
@@ -206,13 +208,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </nav>
         </header>
 
-        <main className="flex-1 p-3 sm:p-4 md:p-6">{children}</main>
+        <main className="flex-1 px-3 pb-4 pt-[130px] sm:px-4 sm:pb-4 sm:pt-[126px] md:px-6 md:pb-6 xl:pt-6">{children}</main>
       </div>
 
-      {/* Bottom Half of All Menus (Mobile & Tablet: < xl) */}
+      {/* Bottom Half of All Menus (Mobile & Tablet: < xl) — Sticky/Fixed while page scrolls */}
       <nav
         aria-label="Bottom navigation"
-        className="no-print fixed bottom-0 left-0 right-0 z-40 grid border-t border-slate-700 bg-slate-900 px-1 py-1 shadow-2xl xl:hidden"
+        className="no-print fixed bottom-0 left-0 right-0 z-40 grid border-t border-slate-700 bg-slate-900 px-1 py-1.5 shadow-2xl xl:hidden"
         style={{ gridTemplateColumns: `repeat(${bottomNavItems.length}, minmax(0, 1fr))` }}
       >
         {bottomNavItems.map((item) => {
@@ -223,13 +225,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               key={item.href}
               href={item.href}
               className={cn(
-                "flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1 text-[10px] sm:text-xs font-medium transition-colors",
+                "flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-md px-1 py-1.5 text-[11px] sm:text-xs font-medium transition-colors",
                 isActive
                   ? "bg-primary text-white shadow-sm"
-                  : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                  : "text-slate-200 hover:bg-slate-800 hover:text-white"
               )}
             >
-              <Icon className="h-4 w-4 shrink-0" />
+              <Icon className="h-5 w-5 shrink-0" />
               <span className="w-full truncate text-center leading-tight">{item.label}</span>
             </Link>
           );

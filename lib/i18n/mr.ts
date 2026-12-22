@@ -16,6 +16,7 @@ export const mr: TranslationDictionary = {
     collections: "दैनिक वसुली",
     calendar: "कॅलेंडर",
     reports: "अहवाल व PDF",
+    bulkProcess: "बल्क प्रक्रिया",
     auditLogs: "ऑडिट नोंदी",
     guide: "वापरकर्ता मार्गदर्शिका",
     logout: "बाहेर पडा",

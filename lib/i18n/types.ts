@@ -16,6 +16,7 @@ export interface TranslationDictionary {
     collections: string;
     calendar: string;
     reports: string;
+    bulkProcess: string;
     auditLogs: string;
     guide: string;
     logout: string;

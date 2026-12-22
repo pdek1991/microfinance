@@ -5,7 +5,8 @@ import { createCustomerSchema } from "@/lib/validation/schemas";
 import { getTodayIST } from "@/lib/calculations/date";
 import { apiErrorResponse } from "@/lib/api/response";
 import { fetchAllRows } from "@/lib/supabase/paginate";
-import { markNewLoanPaidFromStart, syncTenureCompletions } from "@/lib/collections/backfill";
+import { syncTenureCompletions } from "@/lib/collections/backfill";
+import { createLoanWithScheduleSafe } from "@/lib/loans/create-loan";
 
 export async function GET(request: NextRequest) {
   try {
@@ -61,12 +62,14 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  let newlyCreatedCustomerId: string | null = null;
+  const admin = createAdminClient();
+
   try {
     const actor = await requireRole(["ADMIN"]);
     const body = await request.json();
     const parsed = createCustomerSchema.parse(body);
 
-    const admin = createAdminClient();
     const normalizedName = parsed.full_name.trim();
 
     const { data: existingList } = await admin
@@ -79,6 +82,7 @@ export async function POST(request: NextRequest) {
     );
 
     let customer = exactMatch;
+    const isBrandNewCustomer = !exactMatch;
 
     if (exactMatch) {
       const hasActive = (exactMatch.loans ?? []).some((l: { status: string }) => l.status === "ACTIVE");
@@ -99,7 +103,7 @@ export async function POST(request: NextRequest) {
           full_name: normalizedName,
           mobile_number: parsed.mobile_number ?? "",
           address: parsed.address ?? "",
-          registration_date: parsed.start_date ?? parsed.registration_date ?? getTodayIST(),
+          registration_date: parsed.registration_date ?? parsed.start_date ?? getTodayIST(),
           reference_id: parsed.reference_id ?? null,
           notes: parsed.notes ?? null,
           created_by: actor.userId,
@@ -117,17 +121,7 @@ export async function POST(request: NextRequest) {
         throw new Error(`DATABASE_ERROR: ${error?.message}`);
       }
       customer = inserted;
-
-      await admin.from("audit_logs").insert({
-        entity_type: "CUSTOMER",
-        entity_id: customer.id,
-        action: "CUSTOMER_CREATED",
-        new_value: customer,
-        reason: "New customer registered",
-        customer_id: customer.id,
-        actor_profile_id: actor.userId,
-        actor_role: actor.profile.role,
-      });
+      newlyCreatedCustomerId = inserted.id;
     }
 
     let createdLoan = null;
@@ -136,38 +130,44 @@ export async function POST(request: NextRequest) {
       parsed.plan_id ||
       (parsed.principal_amount && parsed.daily_installment && parsed.duration_days)
     ) {
-      const { data: loanData, error: loanErr } = await admin.rpc("create_loan_with_schedule", {
-        p_customer_id: customer.id,
-        p_plan_id: parsed.plan_id ?? null,
-        p_start_date: parsed.start_date ?? parsed.registration_date ?? getTodayIST(),
-        p_notes: parsed.notes ?? null,
-        p_actor_id: actor.userId,
-        p_principal_amount: parsed.principal_amount ?? null,
-        p_daily_installment: parsed.daily_installment ?? null,
-        p_duration_days: parsed.duration_days ?? null,
-        p_total_repayment: parsed.total_repayment ?? null,
-        p_plan_name: parsed.plan_name ?? null,
-        p_historical_received: parsed.historical_received ?? 0,
+      try {
+        createdLoan = await createLoanWithScheduleSafe(admin, {
+          customerId: customer.id,
+          planId: parsed.plan_id ?? null,
+          planName: parsed.plan_name ?? null,
+          principalAmount: parsed.principal_amount ?? null,
+          dailyInstallment: parsed.daily_installment ?? null,
+          durationDays: parsed.duration_days ?? null,
+          totalRepayment: parsed.total_repayment ?? null,
+          startDate: parsed.start_date ?? parsed.registration_date ?? getTodayIST(),
+          historicalReceived: parsed.historical_received ?? 0,
+          markPaidFromStart: parsed.mark_paid_from_start !== false,
+          notes: parsed.notes ?? null,
+          actorId: actor.userId,
+        });
+      } catch (loanErr) {
+        // Roll back newly inserted customer (no audit_log or loan exists yet) so zero orphan customer remains!
+        if (newlyCreatedCustomerId) {
+          await admin.from("customers").delete().eq("id", newlyCreatedCustomerId);
+          newlyCreatedCustomerId = null;
+        }
+        throw loanErr;
+      }
+    }
+
+    // Write CUSTOMER_CREATED audit log only AFTER loan creation succeeded
+    if (isBrandNewCustomer && customer) {
+      await admin.from("audit_logs").insert({
+        entity_type: "CUSTOMER",
+        entity_id: customer.id,
+        action: "CUSTOMER_CREATED",
+        new_value: customer,
+        reason: "New customer registered",
+        customer_id: customer.id,
+        loan_id: createdLoan ? String((createdLoan as Record<string, unknown>).id ?? "") || null : null,
+        actor_profile_id: actor.userId,
+        actor_role: actor.profile.role,
       });
-
-      if (loanErr) {
-        throw new Error(loanErr.message);
-      }
-      createdLoan = loanData;
-
-      if (
-        createdLoan?.id &&
-        parsed.mark_paid_from_start !== false &&
-        (parsed.historical_received ?? 0) === 0
-      ) {
-        await markNewLoanPaidFromStart(admin, createdLoan.id, actor.userId);
-        const { data: refreshed } = await admin
-          .from("loans")
-          .select("*")
-          .eq("id", createdLoan.id)
-          .maybeSingle();
-        if (refreshed) createdLoan = refreshed;
-      }
     }
 
     return NextResponse.json({ customer, loan: createdLoan }, { status: 201 });
