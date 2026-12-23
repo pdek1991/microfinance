@@ -55,7 +55,7 @@ export default function CustomerProfilePage() {
   const isAdmin = profile?.role === "ADMIN";
 
   const openDialog = (tab: UserDialogTab, loanId?: string | null) => {
-    setDialogLoanId(loanId ?? activeLoan?.id ?? loans[0]?.id ?? null);
+    setDialogLoanId(loanId ?? activeLoan?.id ?? loans[loans.length - 1]?.id ?? null);
     setDialogTab(tab);
   };
 

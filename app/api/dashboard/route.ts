@@ -7,6 +7,7 @@ import { fetchAllRows } from "@/lib/supabase/paginate";
 import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
 import { filterLatestLoansForCalculation } from "@/lib/calculations/user-edit-preview";
 import { ensureFirstRunBackfill } from "@/lib/collections/backfill";
+import { compareByLoanStartDateAsc } from "@/lib/calculations/sort";
 
 export async function GET(request: NextRequest) {
   try {
@@ -38,10 +39,34 @@ export async function GET(request: NextRequest) {
       let q = admin
         .from("loans")
         .select("*, customers(customer_code, full_name)")
-        .order("loan_code", { ascending: true });
+        .order("start_date", { ascending: true })
+        .order("created_at", { ascending: true });
       if (customerId) q = q.eq("customer_id", customerId);
       if (loanId) q = q.eq("id", loanId);
       return q;
+    });
+
+    loans.sort((a, b) => {
+      const cA = Array.isArray(a.customers) ? a.customers[0] : a.customers;
+      const cB = Array.isArray(b.customers) ? b.customers[0] : b.customers;
+      return compareByLoanStartDateAsc(
+        {
+          start_date: a.start_date,
+          created_at: a.created_at,
+          loan_code: a.loan_code,
+          customer_code: cA?.customer_code,
+          full_name: cA?.full_name,
+          id: a.id,
+        },
+        {
+          start_date: b.start_date,
+          created_at: b.created_at,
+          loan_code: b.loan_code,
+          customer_code: cB?.customer_code,
+          full_name: cB?.full_name,
+          id: b.id,
+        }
+      );
     });
 
     const allLoans = loans.filter((l) => l.status !== "CANCELLED");
@@ -83,6 +108,7 @@ export async function GET(request: NextRequest) {
           customer_name: cObj?.full_name ?? "-",
           customer_code: cObj?.customer_code ?? "-",
           start_date: l.start_date,
+          created_at: l.created_at,
           daily_installment: Number(l.daily_installment),
           days_completed: recon.daysCompleted,
           expected_by_days: recon.expectedByDaysRupees,
@@ -92,6 +118,26 @@ export async function GET(request: NextRequest) {
         });
       }
     }
+    mismatchLoans.sort((a, b) =>
+      compareByLoanStartDateAsc(
+        {
+          start_date: a.start_date,
+          created_at: a.created_at,
+          loan_code: a.loan_code,
+          customer_code: a.customer_code,
+          full_name: a.customer_name,
+          id: a.loan_id,
+        },
+        {
+          start_date: b.start_date,
+          created_at: b.created_at,
+          loan_code: b.loan_code,
+          customer_code: b.customer_code,
+          full_name: b.customer_name,
+          id: b.loan_id,
+        }
+      )
+    );
 
     // 2c. Completed / Preclosed loans in selected date range + specifically today
     const { data: closuresData } = await admin
@@ -124,6 +170,8 @@ export async function GET(request: NextRequest) {
           customer_id: l.customer_id,
           customer_name: cObj?.full_name ?? "-",
           customer_code: cObj?.customer_code ?? "-",
+          start_date: l.start_date as string,
+          created_at: l.created_at as string,
           status: l.status,
           closure_type: closureType,
           closed_date: l.closed_date as string,
@@ -133,7 +181,26 @@ export async function GET(request: NextRequest) {
           remaining_contractual_repayment: Number(l.remaining_contractual_repayment),
         };
       })
-      .sort((a, b) => b.closed_date.localeCompare(a.closed_date));
+      .sort((a, b) =>
+        compareByLoanStartDateAsc(
+          {
+            start_date: a.start_date,
+            created_at: a.created_at,
+            loan_code: a.loan_code,
+            customer_code: a.customer_code,
+            full_name: a.customer_name,
+            id: a.loan_id,
+          },
+          {
+            start_date: b.start_date,
+            created_at: b.created_at,
+            loan_code: b.loan_code,
+            customer_code: b.customer_code,
+            full_name: b.customer_name,
+            id: b.loan_id,
+          }
+        )
+      );
 
     const todayCompletedCount = closedLoansInRange.filter(
       (c) => c.closed_date === todayIST
@@ -144,7 +211,7 @@ export async function GET(request: NextRequest) {
       let schedQuery = admin
         .from("collection_schedules")
         .select(
-          "id, scheduled_date, expected_amount, actual_received_amount, status, loan_id, customer_id, customers(full_name), loans(loan_code)"
+          "id, scheduled_date, expected_amount, actual_received_amount, status, loan_id, customer_id, customers(customer_code, full_name), loans(loan_code, start_date, created_at)"
         )
         .gte("scheduled_date", fromDate)
         .lte("scheduled_date", toDate)
@@ -162,6 +229,8 @@ export async function GET(request: NextRequest) {
           closed_date: (l.closed_date as string | null) ?? null,
           term_number: Number(l.term_number ?? 1),
           loan_code: String(l.loan_code ?? ""),
+          start_date: String(l.start_date ?? ""),
+          created_at: String(l.created_at ?? ""),
         },
       ])
     );
@@ -220,27 +289,51 @@ export async function GET(request: NextRequest) {
     const { data: missedRows } = await admin
       .from("collection_schedules")
       .select(
-        "id, loan_id, customer_id, scheduled_date, expected_amount, loans!inner(loan_code, status), customers(customer_code, full_name)"
+        "id, loan_id, customer_id, scheduled_date, expected_amount, loans!inner(loan_code, status, start_date, created_at), customers(customer_code, full_name)"
       )
       .eq("status", "MISSED")
       .eq("loans.status", "ACTIVE")
       .order("scheduled_date", { ascending: false })
       .limit(50);
 
-    const notReceivedItems = (missedRows ?? []).map((m) => {
-      const lObj = Array.isArray(m.loans) ? m.loans[0] : m.loans;
-      const cObj = Array.isArray(m.customers) ? m.customers[0] : m.customers;
-      return {
-        schedule_id: m.id,
-        loan_id: m.loan_id,
-        loan_code: lObj?.loan_code ?? "-",
-        customer_id: m.customer_id,
-        customer_name: cObj?.full_name ?? "-",
-        customer_code: cObj?.customer_code ?? "-",
-        scheduled_date: m.scheduled_date,
-        expected_amount: Number(m.expected_amount),
-      };
-    });
+    const notReceivedItems = (missedRows ?? [])
+      .map((m) => {
+        const lObj = Array.isArray(m.loans) ? m.loans[0] : m.loans;
+        const cObj = Array.isArray(m.customers) ? m.customers[0] : m.customers;
+        return {
+          schedule_id: m.id,
+          loan_id: m.loan_id,
+          loan_code: lObj?.loan_code ?? "-",
+          customer_id: m.customer_id,
+          customer_name: cObj?.full_name ?? "-",
+          customer_code: cObj?.customer_code ?? "-",
+          scheduled_date: m.scheduled_date,
+          expected_amount: Number(m.expected_amount),
+          _start_date: lObj?.start_date as string | undefined,
+          _created_at: lObj?.created_at as string | undefined,
+        };
+      })
+      .sort((a, b) =>
+        compareByLoanStartDateAsc(
+          {
+            start_date: a._start_date,
+            created_at: a._created_at,
+            loan_code: a.loan_code,
+            customer_code: a.customer_code,
+            full_name: a.customer_name,
+            id: a.schedule_id,
+          },
+          {
+            start_date: b._start_date,
+            created_at: b._created_at,
+            loan_code: b.loan_code,
+            customer_code: b.customer_code,
+            full_name: b.customer_name,
+            id: b.schedule_id,
+          }
+        )
+      )
+      .map(({ _start_date: _s, _created_at: _c, ...item }) => item);
 
     const partialCount = schedules.filter((s) => s.status === "PARTIALLY_PAID").length;
 
@@ -366,9 +459,42 @@ export async function GET(request: NextRequest) {
         });
       }
     }
-    const dailyTrends = Array.from(trendMap.values()).sort((a, b) =>
-      b.date.localeCompare(a.date)
+    const loanMetaByCode = new Map(
+      loans.map((l) => [
+        String(l.loan_code ?? ""),
+        { start_date: String(l.start_date ?? ""), created_at: String(l.created_at ?? "") },
+      ])
     );
+    const dailyTrends = Array.from(trendMap.values())
+      .map((entry) => ({
+        ...entry,
+        pendingCustomers: [...entry.pendingCustomers].sort((a, b) => {
+          const lmA = loanMetaByCode.get(a.loan_code);
+          const lmB = loanMetaByCode.get(b.loan_code);
+          return compareByLoanStartDateAsc(
+            {
+              start_date: lmA?.start_date,
+              created_at: lmA?.created_at,
+              loan_code: a.loan_code,
+              full_name: a.customer_name,
+              id: a.customer_id,
+            },
+            {
+              start_date: lmB?.start_date,
+              created_at: lmB?.created_at,
+              loan_code: b.loan_code,
+              full_name: b.customer_name,
+              id: b.customer_id,
+            }
+          );
+        }),
+      }))
+      .sort((a, b) => b.date.localeCompare(a.date));
+
+    const closedLoansInRangeClean = closedLoansInRange.map(
+      ({ start_date: _sd, created_at: _ca, ...item }) => item
+    );
+    const mismatchLoansClean = mismatchLoans.map(({ created_at: _ca, ...item }) => item);
 
     return NextResponse.json({
       todayIST,
@@ -389,14 +515,14 @@ export async function GET(request: NextRequest) {
         notReceivedTodayCount,
         notReceivedTotalCount: notReceivedItems.length,
         partialCount,
-        mismatchCount: mismatchLoans.length,
+        mismatchCount: mismatchLoansClean.length,
         todayCompletedCount,
       },
       notReceivedItems,
       unapprovedDays,
       dailyTrends,
-      completedLoansList: closedLoansInRange,
-      mismatchLoans,
+      completedLoansList: closedLoansInRangeClean,
+      mismatchLoans: mismatchLoansClean,
     });
   } catch (err) {
     return apiErrorResponse(err);

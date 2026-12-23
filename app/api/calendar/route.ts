@@ -5,6 +5,11 @@ import { getTodayIST } from "@/lib/calculations/date";
 import { apiErrorResponse } from "@/lib/api/response";
 import { fetchAllRows } from "@/lib/supabase/paginate";
 import { syncTenureCompletions } from "@/lib/collections/backfill";
+import {
+  compareByLoanStartDateAsc,
+  extractJoinedCustomer,
+  extractJoinedLoan,
+} from "@/lib/calculations/sort";
 
 export async function GET(request: NextRequest) {
   try {
@@ -27,7 +32,7 @@ export async function GET(request: NextRequest) {
       let schedQuery = admin
         .from("collection_schedules")
         .select(
-          "id, loan_id, customer_id, day_number, scheduled_date, expected_amount, actual_received_amount, status, loans(loan_code, term_number, status, start_date, closed_date), customers(customer_code, full_name)"
+          "id, loan_id, customer_id, day_number, scheduled_date, expected_amount, actual_received_amount, status, loans(loan_code, term_number, status, start_date, closed_date, created_at), customers(customer_code, full_name)"
         )
         .gte("scheduled_date", from)
         .lte("scheduled_date", to)
@@ -83,12 +88,35 @@ export async function GET(request: NextRequest) {
         dedupByCustomerDate.set(key, s);
       }
     }
-    const schedules = Array.from(dedupByCustomerDate.values());
+    const schedules = Array.from(dedupByCustomerDate.values()).sort((a, b) => {
+      const loanA = extractJoinedLoan(a.loans) as { start_date?: string; created_at?: string; loan_code?: string } | null;
+      const loanB = extractJoinedLoan(b.loans) as { start_date?: string; created_at?: string; loan_code?: string } | null;
+      const custA = extractJoinedCustomer(a.customers) as { customer_code?: string; full_name?: string } | null;
+      const custB = extractJoinedCustomer(b.customers) as { customer_code?: string; full_name?: string } | null;
+      return compareByLoanStartDateAsc(
+        {
+          start_date: loanA?.start_date,
+          created_at: loanA?.created_at,
+          loan_code: loanA?.loan_code,
+          customer_code: custA?.customer_code,
+          full_name: custA?.full_name,
+          id: a.id,
+        },
+        {
+          start_date: loanB?.start_date,
+          created_at: loanB?.created_at,
+          loan_code: loanB?.loan_code,
+          customer_code: custB?.customer_code,
+          full_name: custB?.full_name,
+          id: b.id,
+        }
+      );
+    });
 
     let closureQuery = admin
       .from("loan_closures")
       .select(
-        "id, loan_id, customer_id, closure_type, closure_date, settlement_amount_received, adjustment_amount, loans(loan_code, term_number, principal_amount, total_actual_received, remaining_contractual_repayment), customers(customer_code, full_name)"
+        "id, loan_id, customer_id, closure_type, closure_date, settlement_amount_received, adjustment_amount, loans(loan_code, term_number, start_date, created_at, principal_amount, total_actual_received, remaining_contractual_repayment), customers(customer_code, full_name)"
       )
       .gte("closure_date", from)
       .lte("closure_date", to);
@@ -98,7 +126,7 @@ export async function GET(request: NextRequest) {
     let closedLoansQuery = admin
       .from("loans")
       .select(
-        "id, loan_code, term_number, customer_id, status, closed_date, principal_amount, total_contractual_repayment, total_actual_received, remaining_contractual_repayment, customers(customer_code, full_name)"
+        "id, loan_code, term_number, start_date, created_at, customer_id, status, closed_date, principal_amount, total_contractual_repayment, total_actual_received, remaining_contractual_repayment, customers(customer_code, full_name)"
       )
       .in("status", ["COMPLETED", "PRECLOSED"])
       .gte("closed_date", from)
@@ -138,6 +166,8 @@ export async function GET(request: NextRequest) {
           loans: {
             loan_code: l.loan_code,
             term_number: l.term_number ?? 1,
+            start_date: l.start_date,
+            created_at: l.created_at,
             principal_amount: l.principal_amount,
             total_actual_received: l.total_actual_received,
             remaining_contractual_repayment: l.remaining_contractual_repayment,
@@ -169,11 +199,36 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    const sortedClosures = Array.from(closureByLoanId.values()).sort((a, b) => {
+      const loanA = extractJoinedLoan(a.loans as { start_date?: string; created_at?: string; loan_code?: string } | null);
+      const loanB = extractJoinedLoan(b.loans as { start_date?: string; created_at?: string; loan_code?: string } | null);
+      const custA = extractJoinedCustomer(a.customers as { customer_code?: string; full_name?: string } | null);
+      const custB = extractJoinedCustomer(b.customers as { customer_code?: string; full_name?: string } | null);
+      return compareByLoanStartDateAsc(
+        {
+          start_date: loanA?.start_date,
+          created_at: loanA?.created_at,
+          loan_code: loanA?.loan_code,
+          customer_code: custA?.customer_code,
+          full_name: custA?.full_name,
+          id: String(a.loan_id ?? ""),
+        },
+        {
+          start_date: loanB?.start_date,
+          created_at: loanB?.created_at,
+          loan_code: loanB?.loan_code,
+          customer_code: custB?.customer_code,
+          full_name: custB?.full_name,
+          id: String(b.loan_id ?? ""),
+        }
+      );
+    });
+
     return NextResponse.json({
       from,
       to,
       schedules,
-      closures: Array.from(closureByLoanId.values()),
+      closures: sortedClosures,
       approvals: approvals ?? [],
     });
   } catch (err) {

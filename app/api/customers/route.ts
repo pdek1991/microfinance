@@ -8,6 +8,7 @@ import { fetchAllRows } from "@/lib/supabase/paginate";
 import { syncTenureCompletions } from "@/lib/collections/backfill";
 import { createLoanWithScheduleSafe } from "@/lib/loans/create-loan";
 import { findMarathiCustomerMatches, marathiSearchIncludes } from "@/lib/names/marathi-match";
+import { compareByLoanStartDateAsc } from "@/lib/calculations/sort";
 
 export async function GET(request: NextRequest) {
   try {
@@ -23,9 +24,9 @@ export async function GET(request: NextRequest) {
       let query = admin
         .from("customers")
         .select(
-          "*, loans(id, loan_code, term_number, plan_id, plan_name_snapshot, principal_amount, daily_installment, duration_days, total_contractual_repayment, total_actual_received, total_approved_adjustments, remaining_contractual_repayment, start_date, expected_end_date, closed_date, status)"
+          "*, loans(id, loan_code, term_number, plan_id, plan_name_snapshot, principal_amount, daily_installment, duration_days, total_contractual_repayment, total_actual_received, total_approved_adjustments, remaining_contractual_repayment, start_date, expected_end_date, closed_date, status, created_at)"
         )
-        .order("created_at", { ascending: false });
+        .order("registration_date", { ascending: true });
 
       if (status !== "ALL") {
         query = query.eq("status", status);
@@ -37,6 +38,31 @@ export async function GET(request: NextRequest) {
       ...c,
       loans: [...(c.loans ?? [])].sort((a, b) => (b.term_number ?? 1) - (a.term_number ?? 1)),
     }));
+
+    customers.sort((a, b) => {
+      const aPrimary = a.loans.find((l: { status?: string }) => l.status === "ACTIVE") ?? a.loans[0] ?? null;
+      const bPrimary = b.loans.find((l: { status?: string }) => l.status === "ACTIVE") ?? b.loans[0] ?? null;
+      return compareByLoanStartDateAsc(
+        {
+          start_date: aPrimary?.start_date,
+          registration_date: a.registration_date,
+          created_at: aPrimary?.created_at ?? a.created_at,
+          loan_code: aPrimary?.loan_code,
+          customer_code: a.customer_code,
+          full_name: a.full_name,
+          id: a.id,
+        },
+        {
+          start_date: bPrimary?.start_date,
+          registration_date: b.registration_date,
+          created_at: bPrimary?.created_at ?? b.created_at,
+          loan_code: bPrimary?.loan_code,
+          customer_code: b.customer_code,
+          full_name: b.full_name,
+          id: b.id,
+        }
+      );
+    });
 
     if (q) {
       const lower = q.toLowerCase();

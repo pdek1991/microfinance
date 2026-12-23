@@ -10,6 +10,7 @@ import { getTodayIST } from "@/lib/calculations/date";
 import { marathiSearchIncludes } from "@/lib/names/marathi-match";
 import { syncTenureCompletions } from "@/lib/collections/backfill";
 import { createLoanWithScheduleSafe } from "@/lib/loans/create-loan";
+import { compareByLoanStartDateAsc, extractJoinedCustomer } from "@/lib/calculations/sort";
 
 export async function GET(request: NextRequest) {
   try {
@@ -28,8 +29,8 @@ export async function GET(request: NextRequest) {
       let query = admin
         .from("loans")
         .select("*, customers(id, customer_code, full_name, mobile_number, address)")
-        .order("term_number", { ascending: false })
-        .order("created_at", { ascending: false });
+        .order("start_date", { ascending: true })
+        .order("created_at", { ascending: true });
 
       if (status !== "ALL") query = query.eq("status", status);
       if (customerId) query = query.eq("customer_id", customerId);
@@ -54,6 +55,29 @@ export async function GET(request: NextRequest) {
         );
       });
     }
+
+    loans.sort((a, b) => {
+      const custA = extractJoinedCustomer(a.customers);
+      const custB = extractJoinedCustomer(b.customers);
+      return compareByLoanStartDateAsc(
+        {
+          start_date: a.start_date,
+          created_at: a.created_at,
+          loan_code: a.loan_code,
+          customer_code: custA?.customer_code,
+          full_name: custA?.full_name,
+          id: a.id,
+        },
+        {
+          start_date: b.start_date,
+          created_at: b.created_at,
+          loan_code: b.loan_code,
+          customer_code: custB?.customer_code,
+          full_name: custB?.full_name,
+          id: b.id,
+        }
+      );
+    });
 
     const { supersededLoanIds } = filterLatestLoansForCalculation(loans);
     const enrichedLoans = loans.map((l) => ({

@@ -13,6 +13,7 @@ import {
   getLoanDisbursedDate,
 } from "@/lib/calculations/user-edit-preview";
 import { findMarathiCustomerMatches } from "@/lib/names/marathi-match";
+import { compareByLoanStartDateAsc } from "@/lib/calculations/sort";
 
 async function fetchPortfolioSnapshot(admin: ReturnType<typeof createAdminClient>) {
   const allLoans = await fetchAllRows<{
@@ -104,11 +105,11 @@ export async function GET(
       admin
         .from("loans")
         .select(
-          "id, loan_code, term_number, plan_name_snapshot, principal_amount, daily_installment, duration_days, start_date, expected_end_date, closed_date, status, total_contractual_repayment, total_actual_received, remaining_contractual_repayment"
+          "id, loan_code, term_number, plan_name_snapshot, principal_amount, daily_installment, duration_days, start_date, expected_end_date, closed_date, status, total_contractual_repayment, total_actual_received, remaining_contractual_repayment, created_at"
         )
         .eq("customer_id", loan.customer_id)
-        .order("term_number", { ascending: false })
-        .order("created_at", { ascending: false }),
+        .order("start_date", { ascending: true })
+        .order("created_at", { ascending: true }),
       fetchPortfolioSnapshot(admin),
     ]);
 
@@ -129,7 +130,22 @@ export async function GET(
       closures: closuresRes.data ?? [],
       adjustments: adjustmentsRes.data ?? [],
       renewals: renewalsRes.data ?? [],
-      customerLoans: customerLoansRes.data ?? [],
+      customerLoans: [...(customerLoansRes.data ?? [])].sort((a, b) =>
+        compareByLoanStartDateAsc(
+          {
+            start_date: a.start_date,
+            created_at: a.created_at,
+            loan_code: a.loan_code,
+            id: a.id,
+          },
+          {
+            start_date: b.start_date,
+            created_at: b.created_at,
+            loan_code: b.loan_code,
+            id: b.id,
+          }
+        )
+      ),
       portfolioTotals: snapshot.portfolioTotals,
       supersededLoanIds: snapshot.supersededLoanIds,
     });

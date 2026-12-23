@@ -263,7 +263,7 @@ export function UserManagementDialog({
       const targetLoan =
         loanList.find((l) => l.id === (keepLoanId ?? initialLoanId)) ??
         loanList.find((l) => l.status === "ACTIVE") ??
-        loanList[0] ??
+        loanList[loanList.length - 1] ??
         null;
 
       setSelectedLoanId(targetLoan?.id ?? null);

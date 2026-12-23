@@ -6,6 +6,11 @@ import { markMissedSchema } from "@/lib/validation/schemas";
 import { apiErrorResponse } from "@/lib/api/response";
 import { fetchAllRows } from "@/lib/supabase/paginate";
 import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
+import {
+  compareByLoanStartDateAsc,
+  extractJoinedCustomer,
+  extractJoinedLoan,
+} from "@/lib/calculations/sort";
 
 export async function GET(request: NextRequest) {
   try {
@@ -27,7 +32,7 @@ export async function GET(request: NextRequest) {
       let query = admin
         .from("collection_schedules")
         .select(
-          "*, loans(id, loan_code, term_number, plan_name_snapshot, status, principal_amount, daily_installment, duration_days, start_date, expected_end_date, closed_date, total_contractual_repayment, total_actual_received, total_approved_adjustments, remaining_contractual_repayment), customers(id, customer_code, full_name, mobile_number)"
+          "*, loans(id, loan_code, term_number, plan_name_snapshot, status, principal_amount, daily_installment, duration_days, start_date, expected_end_date, closed_date, total_contractual_repayment, total_actual_received, total_approved_adjustments, remaining_contractual_repayment, created_at), customers(id, customer_code, full_name, mobile_number)"
         )
         .eq("scheduled_date", date)
         .neq("status", "CANCELLED")
@@ -81,19 +86,68 @@ export async function GET(request: NextRequest) {
         admin
           .from("loans")
           .select(
-            "id, loan_code, term_number, plan_name_snapshot, daily_installment, remaining_contractual_repayment, start_date, expected_end_date, status, customers(id, customer_code, full_name)"
+            "id, loan_code, term_number, plan_name_snapshot, daily_installment, remaining_contractual_repayment, start_date, expected_end_date, status, created_at, customers(id, customer_code, full_name)"
           )
           .eq("status", "ACTIVE")
-          .order("created_at", { ascending: false })
+          .order("start_date", { ascending: true })
+          .order("created_at", { ascending: true })
       ),
     ]);
 
-    const enrichedSchedules = schedules.map((s) => {
-      const lObj = Array.isArray(s.loans) ? s.loans[0] : s.loans;
-      return {
-        ...s,
-        reconciliation: lObj ? calculateLoanReconciliation(lObj, todayIST) : null,
-      };
+    const enrichedSchedules = schedules
+      .map((s) => {
+        const lObj = extractJoinedLoan(s.loans);
+        return {
+          ...s,
+          reconciliation: lObj ? calculateLoanReconciliation(lObj, todayIST) : null,
+        };
+      })
+      .sort((a, b) => {
+        const loanA = extractJoinedLoan(a.loans);
+        const loanB = extractJoinedLoan(b.loans);
+        const custA = extractJoinedCustomer(a.customers);
+        const custB = extractJoinedCustomer(b.customers);
+        return compareByLoanStartDateAsc(
+          {
+            start_date: loanA?.start_date,
+            created_at: loanA?.created_at,
+            loan_code: loanA?.loan_code,
+            customer_code: custA?.customer_code,
+            full_name: custA?.full_name,
+            id: a.id,
+          },
+          {
+            start_date: loanB?.start_date,
+            created_at: loanB?.created_at,
+            loan_code: loanB?.loan_code,
+            customer_code: custB?.customer_code,
+            full_name: custB?.full_name,
+            id: b.id,
+          }
+        );
+      });
+
+    activeLoans.sort((a, b) => {
+      const custA = extractJoinedCustomer(a.customers);
+      const custB = extractJoinedCustomer(b.customers);
+      return compareByLoanStartDateAsc(
+        {
+          start_date: a.start_date,
+          created_at: a.created_at,
+          loan_code: a.loan_code,
+          customer_code: custA?.customer_code,
+          full_name: custA?.full_name,
+          id: a.id,
+        },
+        {
+          start_date: b.start_date,
+          created_at: b.created_at,
+          loan_code: b.loan_code,
+          customer_code: custB?.customer_code,
+          full_name: custB?.full_name,
+          id: b.id,
+        }
+      );
     });
 
     // Compute recent unapproved dates (last 90 days up to todayIST, paginated)

@@ -9,6 +9,7 @@ import { getLoanDisbursedDate, filterLatestLoansForCalculation } from "@/lib/cal
 import { findMarathiCustomerMatches } from "@/lib/names/marathi-match";
 import { PDF_SOURCE_ENTRIES } from "@/lib/reconciliation/pdf-source-data";
 import { refreshApprovalTotalsForDate } from "@/lib/collections/backfill";
+import { compareByLoanStartDateAsc } from "@/lib/calculations/sort";
 
 const applySchema = z.object({
   confirmed: z.literal(true, {
@@ -380,6 +381,27 @@ async function computeReconciliationReport(admin: ReturnType<typeof createAdminC
       notes: null,
     });
   }
+
+  rows.sort((a, b) =>
+    compareByLoanStartDateAsc(
+      {
+        start_date: a.existingCollectionStartDate ?? a.correctCollectionStartDate,
+        registration_date: a.existingDisbursedDate ?? a.pdfDisbursedDate,
+        loan_code: a.loanCode,
+        customer_code: a.customerCode,
+        full_name: a.customerName,
+        id: a.key,
+      },
+      {
+        start_date: b.existingCollectionStartDate ?? b.correctCollectionStartDate,
+        registration_date: b.existingDisbursedDate ?? b.pdfDisbursedDate,
+        loan_code: b.loanCode,
+        customer_code: b.customerCode,
+        full_name: b.customerName,
+        id: b.key,
+      }
+    )
+  );
 
   const summary = {
     totalCustomersReviewed: customers.length,

@@ -9,6 +9,7 @@ import {
   filterLatestLoansForCalculation,
 } from "@/lib/calculations/user-edit-preview";
 import { findMarathiCustomerMatches } from "@/lib/names/marathi-match";
+import { compareByLoanStartDateAsc } from "@/lib/calculations/sort";
 
 export async function GET(
   _request: NextRequest,
@@ -75,7 +76,22 @@ export async function GET(
       ),
     ]);
 
-    const loans = loansRes.data ?? [];
+    const loans = [...(loansRes.data ?? [])].sort((a, b) =>
+      compareByLoanStartDateAsc(
+        {
+          start_date: a.start_date,
+          created_at: a.created_at,
+          loan_code: a.loan_code,
+          id: a.id,
+        },
+        {
+          start_date: b.start_date,
+          created_at: b.created_at,
+          loan_code: b.loan_code,
+          id: b.id,
+        }
+      )
+    );
     const { supersededLoanIds } = filterLatestLoansForCalculation(allLoans);
     const portfolioTotals = calculatePortfolioTotals(allLoans);
     const canDelete = loans.length === 0 && (paymentsCountRes.count ?? 0) === 0;

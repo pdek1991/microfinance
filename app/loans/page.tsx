@@ -13,6 +13,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { formatDateDDMMYYYY, getTodayIST } from "@/lib/calculations/date";
 import { formatINR } from "@/lib/calculations/money";
 import { filterLatestLoansForCalculation, getLoanDisbursedDate } from "@/lib/calculations/user-edit-preview";
+import { marathiSearchIncludes } from "@/lib/names/marathi-match";
 import { UserManagementDialog, type UserDialogTab } from "@/components/UserManagementDialog";
 import type { LoanReconciliation } from "@/lib/calculations/reconciliation";
 import type {
@@ -133,7 +134,7 @@ function LoansInner() {
     }
     if (paramCustomerId && allLoans.length > 0) {
       const matching = allLoans.filter((l) => l.customer_id === paramCustomerId);
-      const preferred = matching.find((l) => l.status === "ACTIVE") ?? matching[0];
+      const preferred = matching.find((l) => l.status === "ACTIVE") ?? matching[matching.length - 1];
       if (preferred) {
         loadLoanDetail(preferred.id);
       }
@@ -160,7 +161,7 @@ function LoansInner() {
         String(l.daily_installment).includes(q) ||
         String(l.duration_days).includes(q) ||
         (l.start_date ?? "").includes(q) ||
-        (cust?.full_name ?? "").toLowerCase().includes(q) ||
+        marathiSearchIncludes(cust?.full_name, searchText) ||
         (cust?.customer_code ?? "").toLowerCase().includes(q) ||
         (cust?.mobile_number ?? "").toLowerCase().includes(q) ||
         (cust?.address ?? "").toLowerCase().includes(q)
@@ -625,7 +626,7 @@ function LoansInner() {
                     }
                     className="h-8 text-xs"
                   >
-                    {idx === 0 && term.status === "ACTIVE"
+                    {idx === customerTerms.length - 1 && term.status === "ACTIVE"
                       ? `Current (Term #${term.term_number ?? 1} - ${term.loan_code})`
                       : `Previous (Term #${term.term_number ?? 1} - ${term.loan_code} - ${term.status}${isSup ? (lang === "mr" ? " • फक्त इतिहासासाठी" : " • History Only") : ""})`}
                   </Button>

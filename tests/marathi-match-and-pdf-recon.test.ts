@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   compareMarathiNames,
+  devanagariToLatin,
   findMarathiCustomerMatches,
   marathiSearchIncludes,
 } from "@/lib/names/marathi-match";
@@ -49,6 +50,52 @@ describe("Marathi Customer Name Normalization & Fuzzy Matching", () => {
     const res = parseBulkLoansCsv(csv, [], "2026-12-22");
     expect(res.hasErrors).toBe(true);
     expect(res.rows[1].isDuplicateInCsv).toBe(true);
+  });
+
+  it("matches English typing against Marathi first names, last names, and phonetic variants", () => {
+    expect(devanagariToLatin("रामा पाटील")).toBe("rama patil");
+    expect(devanagariToLatin("कांबळे")).toBe("kambale");
+
+    // Prefix matching as user starts typing (first name & last name)
+    expect(marathiSearchIncludes("राहुल पाटील", "p")).toBe(true);
+    expect(marathiSearchIncludes("राहुल पाटील", "pat")).toBe(true);
+    expect(marathiSearchIncludes("राहुल पाटील", "pateel")).toBe(true);
+    expect(marathiSearchIncludes("राहुल पाटील", "rah")).toBe(true);
+    expect(marathiSearchIncludes("राहुल पाटील", "rahul pat")).toBe(true);
+    expect(marathiSearchIncludes("राहुल पाटील", "rahul jad")).toBe(false);
+
+    // Schwa deletion (राम <-> रामा, जगताप <-> jagtap, कांबळे <-> kamble, नवनाथ <-> navnath)
+    expect(marathiSearchIncludes("राम शिंदे", "rama")).toBe(true);
+    expect(marathiSearchIncludes("रामा चौगुले", "ram")).toBe(true);
+    expect(marathiSearchIncludes("रामा चौगुले", "choug")).toBe(true);
+    expect(marathiSearchIncludes("जगताप", "jagtap")).toBe(true);
+    expect(marathiSearchIncludes("जगताप", "jagt")).toBe(true);
+    expect(marathiSearchIncludes("कांबळे", "kamble")).toBe(true);
+    expect(marathiSearchIncludes("नवनाथ सकट", "navnath")).toBe(true);
+
+    // Common Marathi spelling variations (v/w, sh/s, ee/i, oo/u, krushna/krishna, dny/gy, ksh/x)
+    expect(marathiSearchIncludes("मयूर पंडित", "may")).toBe(true);
+    expect(marathiSearchIncludes("मयूर पंडित", "mayoor")).toBe(true);
+    expect(marathiSearchIncludes("सतीष दळवी", "satish")).toBe(true);
+    expect(marathiSearchIncludes("सतीष दळवी", "dalvi")).toBe(true);
+    expect(marathiSearchIncludes("कृष्णा राऊत", "krushna")).toBe(true);
+    expect(marathiSearchIncludes("कृष्णा राऊत", "krishna")).toBe(true);
+    expect(marathiSearchIncludes("कृष्णा राऊत", "raoot")).toBe(true);
+    expect(marathiSearchIncludes("गणेश चव्हाण", "chavan")).toBe(true);
+    expect(marathiSearchIncludes("गणेश चव्हाण", "chawhan")).toBe(true);
+    expect(marathiSearchIncludes("प्रथमेश सूर्यवंशी", "suryawanshi")).toBe(true);
+    expect(marathiSearchIncludes("ज्ञानेश्वर", "gyan")).toBe(true);
+    expect(marathiSearchIncludes("ज्ञानेश्वर", "dnya")).toBe(true);
+    expect(marathiSearchIncludes("अक्षय", "axay")).toBe(true);
+    expect(marathiSearchIncludes("फडके", "fadke")).toBe(true);
+
+    // Mixed Marathi + English query
+    expect(marathiSearchIncludes("राम पाटील", "राम pat")).toBe(true);
+    expect(marathiSearchIncludes("राम पाटील", "राम jad")).toBe(false);
+
+    // Does not falsely match unrelated names
+    expect(marathiSearchIncludes("गणेश चव्हाण", "pa")).toBe(false);
+    expect(marathiSearchIncludes("स्वप्निल साळुंखे", "p")).toBe(false);
   });
 });
 

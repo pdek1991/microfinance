@@ -3,6 +3,7 @@ import { fetchAllRows } from "@/lib/supabase/paginate";
 import { calculateLoanReconciliation } from "@/lib/calculations/reconciliation";
 import { filterLatestLoansForCalculation } from "@/lib/calculations/user-edit-preview";
 import { getTodayIST } from "@/lib/calculations/date";
+import { compareByLoanStartDateAsc, extractJoinedCustomer } from "@/lib/calculations/sort";
 import type { AllUsersTransactionsPdfInput, UserDailyLedgerSection } from "@/lib/reports/pdf-generator";
 
 export async function buildAllUsersTransactionsReportData(
@@ -38,6 +39,7 @@ export async function buildAllUsersTransactionsReportData(
     expected_end_date: string;
     closed_date: string | null;
     status: string;
+    created_at?: string;
     customers:
       | { customer_code: string; full_name: string }
       | Array<{ customer_code: string; full_name: string }>
@@ -47,12 +49,36 @@ export async function buildAllUsersTransactionsReportData(
       .from("loans")
       .select("*, customers(customer_code, full_name)")
       .neq("status", "CANCELLED")
-      .order("loan_code", { ascending: true });
+      .order("start_date", { ascending: true })
+      .order("created_at", { ascending: true });
     if (params.scope === "user") {
       if (params.loanId) q = q.eq("id", params.loanId);
       else if (params.customerId) q = q.eq("customer_id", params.customerId);
     }
     return q;
+  });
+
+  loans.sort((a, b) => {
+    const custA = extractJoinedCustomer(a.customers);
+    const custB = extractJoinedCustomer(b.customers);
+    return compareByLoanStartDateAsc(
+      {
+        start_date: a.start_date,
+        created_at: a.created_at,
+        loan_code: a.loan_code,
+        customer_code: custA?.customer_code,
+        full_name: custA?.full_name,
+        id: a.id,
+      },
+      {
+        start_date: b.start_date,
+        created_at: b.created_at,
+        loan_code: b.loan_code,
+        customer_code: custB?.customer_code,
+        full_name: custB?.full_name,
+        id: b.id,
+      }
+    );
   });
 
   const loanIds = loans.map((l) => l.id);

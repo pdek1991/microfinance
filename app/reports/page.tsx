@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { StatusBadge } from "@/components/StatusBadge";
 import { formatDateDDMMYYYY, formatISTDateTime, getTodayIST } from "@/lib/calculations/date";
+import { marathiSearchIncludes } from "@/lib/names/marathi-match";
 import type { Loan, TelegramNotificationLog } from "@/types/database";
 import { FileDown, FileSpreadsheet, Users, User, Send, CheckCircle2, Settings } from "lucide-react";
 
@@ -70,7 +71,7 @@ export default function ReportsPage() {
     const q = userSearch.toLowerCase();
     return (
       l.loan_code.toLowerCase().includes(q) ||
-      (cust?.full_name ?? "").toLowerCase().includes(q) ||
+      marathiSearchIncludes(cust?.full_name, userSearch) ||
       (cust?.customer_code ?? "").toLowerCase().includes(q)
     );
   });
